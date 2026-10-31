@@ -23,7 +23,8 @@ public static class ClassificationResolver
         }
 
         var matched = SearchExpressionMatcher.ResolveSubjectByKeywordRules(definitions, keywordRules, processName, windowTitle);
-        return NormalizeSubject(string.IsNullOrWhiteSpace(matched) ? storedSubject : matched);
+        // 旧记录里的自动分类快照不能覆盖当前关键词规则；没有命中就返回空分类。
+        return NormalizeSubject(matched);
     }
 
     // 按记录所属时间解析分类：手动分类是一条带生效时间点的时间线，
@@ -41,7 +42,8 @@ public static class ClassificationResolver
         => ResolveDetailedAt(processName, windowTitle, definitions, keywordRules, manualScopes, at, storedSubject).Subject;
 
     // ResolveAt 的可解释版本：除最终分类外，还返回来源（manual 手动指定 / keyword 关键词命中 /
-    // stored 历史快照 / none 空分类）与命中的关键词规则原文（含 + * - () 等连接符，供界面展示）。
+    // none 空分类）与命中的关键词规则原文（含 + * - () 等连接符，供界面展示）。
+    // storedSubject 仅为兼容旧调用方保留；数据库里的旧自动分类快照不能覆盖当前关键词规则的结果。
     public static SubjectResolution ResolveDetailedAt(
         string processName,
         string windowTitle,
@@ -68,10 +70,7 @@ public static class ClassificationResolver
             return new SubjectResolution(NormalizeSubject(hit.Subject), SubjectResolutionSource.Keyword, hit.Rule);
         }
 
-        var stored = NormalizeSubject(storedSubject);
-        return string.IsNullOrWhiteSpace(stored)
-            ? new SubjectResolution(null, SubjectResolutionSource.None, null)
-            : new SubjectResolution(stored, SubjectResolutionSource.Stored, null);
+        return new SubjectResolution(null, SubjectResolutionSource.None, null);
     }
 
     // 返回某时刻生效的手动分类；null 返回值区分两种情况：hasAssignment=false 表示该时刻无手动节点，
@@ -119,7 +118,8 @@ public static class ClassificationResolver
 // Subject 为 null 表示“从该时刻起清除手动分类”，之后回落到关键词自动匹配。
 public sealed record ManualSubjectScope(DateTime EffectiveFrom, string? Subject);
 
-// 分类解析来源：手动指定 / 关键词规则命中 / 记录上的历史快照 / 无分类。
+// 分类解析来源：手动指定 / 关键词规则命中 / 无分类。
+// Stored 保留用于兼容旧版客户端对来源常量的引用；当前解析器不会再返回该来源。
 public static class SubjectResolutionSource
 {
     public const string Manual = "manual";

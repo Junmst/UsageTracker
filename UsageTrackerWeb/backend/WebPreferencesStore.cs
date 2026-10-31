@@ -75,10 +75,25 @@ public sealed class WebPreferencesStore
         return snapshot;
     }
 
+    public WebPreferencesSnapshot SaveSessionsRange(string from, string to)
+    {
+        var snapshot = Load();
+        snapshot.SessionsRange = new SavedOverviewRange(from, to);
+        Save(snapshot);
+        return snapshot;
+    }
+
     public void ClearRange()
     {
         var snapshot = Load();
         snapshot.OverviewRange = null;
+        Save(snapshot);
+    }
+
+    public void ClearSessionsRange()
+    {
+        var snapshot = Load();
+        snapshot.SessionsRange = null;
         Save(snapshot);
     }
 
@@ -142,6 +157,7 @@ public sealed class WebPreferencesStore
 public sealed class WebPreferencesSnapshot
 {
     public SavedOverviewRange? OverviewRange { get; set; }
+    public SavedOverviewRange? SessionsRange { get; set; }
     public SavedBrowserHotkey? BrowserHotkey { get; set; }
     public SavedBrowserHotkey? ManualIdleHotkey { get; set; }
     public SavedBrowserHotkey? StatusWindowHotkey { get; set; }

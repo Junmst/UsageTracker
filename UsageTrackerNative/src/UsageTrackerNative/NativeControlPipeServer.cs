@@ -77,18 +77,31 @@ internal sealed class NativeControlPipeServer : IDisposable
                 }
                 else
                 {
-                    switch (normalized)
+                    if (normalized == "exit" || normalized.StartsWith("exit:", StringComparison.Ordinal))
                     {
-                        case "show":
-                        case "compact":
-                            ok = false;
-                            error = "Web-only 模式不提供 WPF 窗口";
-                            break;
-                        case "hide": _host.HideCompactSessionWindow(); break;
-                        case "exit": _host.ExitFromTray(); break;
-                        case "status": status = _host.GetAgentStatus(); break;
-                        case "idle": ok = _host.EnterManualIdleFromWeb(); break;
-                        default: ok = false; break;
+                        var source = normalized.Length > 5 ? rawCommand[5..].Trim() : "unspecified";
+                        NativeLogger.LogStartupMessage("AgentShutdown", JsonSerializer.Serialize(new
+                        {
+                            eventType = "requested",
+                            source,
+                            requestedAt = DateTime.Now
+                        }));
+                        _host.ExitFromTray();
+                    }
+                    else
+                    {
+                        switch (normalized)
+                        {
+                            case "show":
+                            case "compact":
+                                ok = false;
+                                error = "Web-only 模式不提供 WPF 窗口";
+                                break;
+                            case "hide": _host.HideCompactSessionWindow(); break;
+                            case "status": status = _host.GetAgentStatus(); break;
+                            case "idle": ok = _host.EnterManualIdleFromWeb(); break;
+                            default: ok = false; break;
+                        }
                     }
                 }
             }

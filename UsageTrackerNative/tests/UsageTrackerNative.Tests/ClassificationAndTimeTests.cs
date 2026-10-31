@@ -59,6 +59,119 @@ public sealed class ClassificationAndTimeTests
         Assert.Equal("国考", result);
     }
 
+    [Theory]
+    [InlineData("obsidian - 搜索")]
+    [InlineData("下载 - Obsidian")]
+    [InlineData("Obsidian - 磨砺你的思维")]
+    [InlineData("Obsidian - 思考を研ぎ澄ます")]
+    [InlineData("Obsidian - Sharpen your thinking")]
+    public void NarrowedKeywordRuleClearsOldAutomaticClassification(string title)
+    {
+        var definitions = new List<SubjectDefinition> { new() { Name = "国考" } };
+        var rules = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["国考"] = ["Obsidian"],
+        };
+        var at = new DateTime(2026, 10, 15, 10, 25, 54);
+        var original = ClassificationResolver.ResolveDetailedAt("msedge.exe", title, definitions, rules, null, at);
+        Assert.Equal("国考", original.Subject);
+        Assert.Equal(SubjectResolutionSource.Keyword, original.Source);
+
+        rules["国考"] = ["Obsidian*公考"];
+
+        var updated = ClassificationResolver.ResolveDetailedAt("msedge.exe", title, definitions, rules, null, at, original.Subject);
+        Assert.Null(updated.Subject);
+        Assert.Equal(SubjectResolutionSource.None, updated.Source);
+        Assert.Null(updated.MatchedRule);
+        Assert.Null(ClassificationResolver.ResolveAt("msedge.exe", title, definitions, rules, null, at, original.Subject));
+        Assert.Null(ClassificationResolver.Resolve("msedge.exe", title, definitions, rules, storedSubject: original.Subject));
+    }
+
+    [Fact]
+    public void NarrowedKeywordRuleStillMatchesWhenBothTermsArePresent()
+    {
+        var definitions = new List<SubjectDefinition> { new() { Name = "国考" } };
+        var rules = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["国考"] = ["Obsidian*公考"],
+        };
+
+        var result = ClassificationResolver.ResolveDetailedAt("msedge.exe", "Obsidian 公考笔记", definitions, rules,
+            null, new DateTime(2026, 10, 15, 10, 30, 0), "旧分类");
+
+        Assert.Equal("国考", result.Subject);
+        Assert.Equal(SubjectResolutionSource.Keyword, result.Source);
+        Assert.Equal("Obsidian*公考", result.MatchedRule);
+    }
+
+    [Fact]
+    public void RemovedKeywordRuleDoesNotRestoreOldAutomaticClassification()
+    {
+        var definitions = new List<SubjectDefinition> { new() { Name = "国考" } };
+        var rules = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+        var result = ClassificationResolver.ResolveDetailedAt("msedge.exe", "Obsidian 公考笔记", definitions, rules,
+            null, new DateTime(2026, 10, 15, 10, 30, 0), "国考");
+
+        Assert.Null(result.Subject);
+        Assert.Equal(SubjectResolutionSource.None, result.Source);
+        Assert.Null(result.MatchedRule);
+        Assert.Null(ClassificationResolver.Resolve("msedge.exe", "Obsidian 公考笔记", definitions, rules, storedSubject: "国考"));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(ClassificationResolver.EmptySubjectMarker)]
+    public void ClearedManualClassificationDoesNotRestoreOldAutomaticSnapshot(string? clearedSubject)
+    {
+        var definitions = new List<SubjectDefinition> { new() { Name = "国考" } };
+        var rules = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["国考"] = ["Obsidian*公考"],
+        };
+        var key = ClassificationResolver.BuildKey("msedge.exe", "obsidian - 搜索");
+        var effective = new DateTime(2026, 10, 15, 4, 0, 0);
+        var scopes = new Dictionary<string, List<ManualSubjectScope>>
+        {
+            [key] = [new(DateTime.MinValue, "国考"), new(effective, clearedSubject)],
+        };
+
+        var previousDay = ClassificationResolver.ResolveDetailedAt("msedge.exe", "obsidian - 搜索", definitions, rules,
+            scopes, effective.AddMinutes(-1), "国考");
+        var today = ClassificationResolver.ResolveDetailedAt("msedge.exe", "obsidian - 搜索", definitions, rules,
+            scopes, effective, "国考");
+
+        Assert.Equal("国考", previousDay.Subject);
+        Assert.Equal(SubjectResolutionSource.Manual, previousDay.Source);
+        Assert.Null(today.Subject);
+        Assert.Equal(SubjectResolutionSource.None, today.Source);
+        Assert.Null(today.MatchedRule);
+    }
+
+    [Fact]
+    public void ManualClassificationSurvivesNonMatchingKeywordRule()
+    {
+        var definitions = new List<SubjectDefinition> { new() { Name = "国考" } };
+        var rules = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["国考"] = ["Obsidian*公考"],
+        };
+        var key = ClassificationResolver.BuildKey("msedge.exe", "obsidian - 搜索");
+        var scopes = new Dictionary<string, List<ManualSubjectScope>>
+        {
+            [key] = [new(DateTime.MinValue, "国考")],
+        };
+        var manual = new Dictionary<string, string> { [key] = "国考" };
+
+        var result = ClassificationResolver.ResolveDetailedAt("msedge.exe", "obsidian - 搜索", definitions, rules,
+            scopes, new DateTime(2026, 10, 15, 10, 30, 0), "旧分类");
+
+        Assert.Equal("国考", result.Subject);
+        Assert.Equal(SubjectResolutionSource.Manual, result.Source);
+        Assert.Null(result.MatchedRule);
+        Assert.Equal("国考", ClassificationResolver.Resolve("msedge.exe", "obsidian - 搜索", definitions, rules, manual, "旧分类"));
+    }
+
     [Fact]
     public void LongestKeywordWinsWhenMultipleRulesMatch()
     {
@@ -98,6 +211,29 @@ public sealed class ClassificationAndTimeTests
     }
 
     [Fact]
+    public void AndRuleRanksByTotalMatchedTextLength()
+    {
+        var definitions = new List<SubjectDefinition>
+        {
+            new() { Name = "期末" },
+            new() { Name = "工具" },
+        };
+        var rules = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["期末"] = ["毕业设计+毕设+宿舍管理+宿舍分配"],
+            ["工具"] = ["trae*宿舍分配"],
+        };
+
+        var result = ClassificationResolver.Resolve(
+            "Trae CN.exe",
+            "宿舍分配系统 - dorm-sys - TRAE CN",
+            definitions,
+            rules);
+
+        Assert.Equal("工具", result);
+    }
+
+    [Fact]
     public void ScopedManualSubjectDoesNotRewriteHistory()
     {
         var definitions = new List<SubjectDefinition> { new() { Name = "专项" } };
@@ -109,7 +245,7 @@ public sealed class ClassificationAndTimeTests
             [key] = [new ManualSubjectScope(effective, "专项")],
         };
 
-        // 生效点之前：无手动节点 → 关键词未命中 → 保留记录自身快照分类
+        // 生效点之前：无手动节点、关键词未命中 → 空分类；旧自动快照不再兜底
         var before = ClassificationResolver.ResolveAt("msedge.exe", "计算机专项知识", definitions, rules, scopes, new DateTime(2026, 10, 3, 10, 0, 0), "旧分类");
         // 03:59 仍属前一业务日
         var boundaryBefore = ClassificationResolver.ResolveAt("msedge.exe", "计算机专项知识", definitions, rules, scopes, new DateTime(2026, 10, 4, 3, 59, 0), "旧分类");
@@ -118,8 +254,8 @@ public sealed class ClassificationAndTimeTests
         var today = ClassificationResolver.ResolveAt("msedge.exe", "计算机专项知识", definitions, rules, scopes, new DateTime(2026, 10, 4, 9, 0, 0), "旧分类");
         var future = ClassificationResolver.ResolveAt("msedge.exe", "计算机专项知识", definitions, rules, scopes, new DateTime(2026, 11, 1, 9, 0, 0), "旧分类");
 
-        Assert.Equal("旧分类", before);
-        Assert.Equal("旧分类", boundaryBefore);
+        Assert.Null(before);
+        Assert.Null(boundaryBefore);
         Assert.Equal("专项", boundaryAfter);
         Assert.Equal("专项", today);
         Assert.Equal("专项", future);
@@ -228,7 +364,7 @@ public sealed class ClassificationAndTimeTests
     }
 
     [Fact]
-    public void DetailedResolutionReportsKeywordManualStoredAndNoneSources()
+    public void DetailedResolutionReportsKeywordManualAndNoneSources()
     {
         var definitions = new List<SubjectDefinition> { new() { Name = "计算机" } };
         var rules = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
@@ -254,10 +390,10 @@ public sealed class ClassificationAndTimeTests
         Assert.Equal("手动分类", manual.Subject);
         Assert.Null(manual.MatchedRule);
 
-        // 无手动、无关键词：回落记录上的历史快照
+        // 无手动、无关键词：旧自动快照不能覆盖当前规则结果
         var stored = ClassificationResolver.ResolveDetailedAt("notepad.exe", "随便标题", definitions, rules, null, now, "旧分类");
-        Assert.Equal(SubjectResolutionSource.Stored, stored.Source);
-        Assert.Equal("旧分类", stored.Subject);
+        Assert.Equal(SubjectResolutionSource.None, stored.Source);
+        Assert.Null(stored.Subject);
 
         // 全空
         var none = ClassificationResolver.ResolveDetailedAt("notepad.exe", "随便标题", definitions, rules, null, now, null);

@@ -59,7 +59,8 @@ internal sealed class HeadlessAgentHost : ITrayHost, IDisposable
             ActiveProcessName: active?.ProcessName,
             ActiveWindowTitle: active?.WindowTitle,
             ActiveStartTime: active?.StartTime,
-            LastCapturedAt: _service.LastCapturedAt);
+            LastCapturedAt: _service.LastCapturedAt,
+            InputActivityVersion: _service.InputActivityVersion);
     }
 
     public bool EnterManualIdleFromWeb()
@@ -240,6 +241,11 @@ internal sealed class HeadlessAgentHost : ITrayHost, IDisposable
                         return new WebCommandResult(false, "小窗背景透明度无效");
                     _service.SetCompactWindowOpacity(opacity);
                     return new WebCommandResult(true, Data: new { compactWindowOpacity = _service.CompactWindowOpacity });
+                }
+                case "settings-set-sessions-range":
+                {
+                    _service.SetSessionsRange(Arg("from"), Arg("to"));
+                    return new WebCommandResult(true);
                 }
                 case "subject-snapshot":
                 {

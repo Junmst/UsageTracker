@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import LoadingTransition from '../components/LoadingTransition';
 import DatePickerPopover from '../components/DatePickerPopover';
+import DateRangePopover from '../components/DateRangePopover';
 import SubjectBadge from '../components/SubjectBadge';
 import { api, invalidateResponseCache } from '../lib/api';
 import type { SessionDto, SubjectDefinition } from '../lib/api';
@@ -16,6 +17,7 @@ export default function SessionsPage() {
   const [subjectQuery, setSubjectQuery] = useState('');
   const [allHistory, setAllHistory] = useState(false);
   const [selectedDate, setSelectedDate] = useState(formatDateKey(getTimeDistributionDate(new Date())));
+  const [sessionRange, setSessionRange] = useState<{ from: string; to: string } | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [subjectDefinitions, setSubjectDefinitions] = useState<SubjectDefinition[]>([]);
@@ -73,6 +75,10 @@ export default function SessionsPage() {
   }, []);
 
   useEffect(() => {
+    void api.settings().then((settings) => setSessionRange(settings.sessionsRange ?? null)).catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
     let version = '';
     const load = async (options: { force?: boolean; silent?: boolean } = {}) => {
@@ -86,6 +92,8 @@ export default function SessionsPage() {
           date: selectedDate,
           allHistory,
           subjectQuery,
+          rangeFrom: sessionRange?.from,
+          rangeTo: sessionRange?.to,
         });
         if (cancelled) return;
         setItems(result.items);
@@ -110,7 +118,7 @@ export default function SessionsPage() {
       window.clearInterval(timer);
       window.removeEventListener('focus', onFocus);
     };
-  }, [titleQuery, subjectQuery, skip, selectedDate, allHistory]);
+  }, [titleQuery, subjectQuery, skip, selectedDate, allHistory, sessionRange]);
 
   // FLIP：新记录在顶部渐显滑入，其余行平滑下移；删除时剩余行平滑上移。
   // 翻页/搜索/切日期（id 集合整体替换）不做动画，避免长距离漂移。
@@ -205,6 +213,13 @@ export default function SessionsPage() {
     const end = item.endTime ? new Date(item.endTime) : null;
     return sum + (item.durationSeconds ?? (end ? (end.getTime() - start.getTime()) / 1000 : 0));
   }, 0);
+  const hasSelectedDetail = selectedId !== null && items.some((item) => item.id === selectedId);
+
+  useEffect(() => {
+    if (!hasSelectedDetail && actionMessage && !canUndoAction) {
+      setActionMessage('');
+    }
+  }, [actionMessage, canUndoAction, hasSelectedDetail]);
 
   const runSearch = () => {
     setSkip(0);
@@ -236,6 +251,11 @@ export default function SessionsPage() {
       uniqueTargets.push(item);
     });
     if (uniqueTargets.length === 0) return;
+    const historicalTargetCount = allHistory
+      ? 0
+      : targets.filter((item) => formatDateKey(getTimeDistributionDate(new Date(item.startTime))) < selectedDate).length;
+    const hasHistoricalTargets = historicalTargetCount > 0;
+    const hasOnlyHistoricalTargets = hasHistoricalTargets && historicalTargetCount === targets.length;
     setActionBusy(true);
     setActionMessage(allHistory
       ? `正在修改全历史分类（${uniqueTargets.length} 组进程/窗口）…`
@@ -253,11 +273,19 @@ export default function SessionsPage() {
       forceReloadRef.current();
       setActionMessage(subject === null
         ? (allHistory
-            ? '已清除分类标记，全部历史记录已按关键词重新匹配分类'
-            : '已清除分类标记：当日及未来的记录按关键词重新匹配，更早的历史保持不变')
+            ? '已清除分类标记：全历史记录已按关键词重新匹配'
+            : hasOnlyHistoricalTargets
+              ? '当前日期模式不会清除更早的历史分类，本次所选记录未生效；如需修改，请切换日历日期后重试'
+              : hasHistoricalTargets
+                ? '已清除分类标记：当日及未来记录已按关键词重新匹配，更早的历史记录未修改；如需修改历史记录，请切换日历日期'
+                : '已清除分类标记：当日及未来同进程同窗口名称的记录已按关键词重新匹配')
         : (allHistory
-            ? '分类已更新（全历史中同进程同窗口名称的记录一并生效）'
-            : '分类已更新（当日及未来同进程同窗口名称的记录生效，更早的历史保持不变）'));
+            ? '分类修改已完成：全历史中同进程同窗口名称的记录已处理'
+            : hasOnlyHistoricalTargets
+              ? '当前日期模式不会修改更早的历史记录，本次所选记录未生效；如需修改，请切换日历日期后重试'
+              : hasHistoricalTargets
+                ? '分类修改已完成：当日及未来记录已处理，更早的历史记录未修改；如需修改历史记录，请切换日历日期'
+                : '分类修改已完成：当日及未来同进程同窗口名称的记录已处理'));
     } catch (error) {
       setActionMessage(error instanceof Error ? error.message : '修改失败');
     } finally {
@@ -478,13 +506,22 @@ export default function SessionsPage() {
   };
 
   return (
-    <div className={`page${selectedId ? ' has-detail-bar' : ''}`}>
+    <div className={`page${hasSelectedDetail ? ' has-detail-bar' : ''}`}>
       <div className="page-header">
         <div>
           <h2>使用明细</h2>
           <div className="page-subtitle">拖动框选 · Shift 起止多选 · Ctrl 加选 · Ctrl+A 全选当前页</div>
         </div>
         <div className="header-actions session-search">
+          <DateRangePopover
+            value={sessionRange}
+            max={formatDateKey(getTimeDistributionDate(new Date()))}
+            onChange={(value) => {
+              setSessionRange(value);
+              setSkip(0);
+              void api.saveSessionsSettingsRange(value?.from ?? null, value?.to ?? null);
+            }}
+          />
           <button
             className={`toolbar-button${allHistory ? ' active' : ''}`}
             title={allHistory
@@ -525,9 +562,9 @@ export default function SessionsPage() {
         </div>
       </div>
 
-      {actionMessage && <div className="panel session-bulk-toolbar">
+      {actionMessage && !hasSelectedDetail && canUndoAction && <div className="panel session-bulk-toolbar" role="status">
         <strong>{actionMessage}</strong>
-        {canUndoAction && <button className="toolbar-button active" disabled={actionBusy} onClick={async () => { setActionBusy(true); try { await api.subjectCommand('undo'); setCanUndoAction(false); setActionMessage('已撤销删除'); } finally { setActionBusy(false); } }}>撤销删除</button>}
+        <button className="toolbar-button active" disabled={actionBusy} onClick={async () => { setActionBusy(true); try { await api.subjectCommand('undo'); setCanUndoAction(false); setActionMessage('已撤销删除'); } finally { setActionBusy(false); } }}>撤销删除</button>
       </div>}
 
       <div className="insight-strip sessions-insight">
@@ -639,14 +676,18 @@ export default function SessionsPage() {
         })}
       </div>}
 
-      {selectedId && (() => {
+      {hasSelectedDetail && (() => {
         const selected = items.find((item) => item.id === selectedId);
         if (!selected) return null;
-        return <div className="panel session-detail-panel">
+        return <div className={`panel session-detail-panel${actionMessage ? ' has-action-message' : ''}`}>
           <div className="session-detail-main">
             <strong className="session-detail-title">{selected.windowTitle || selected.processName}</strong>
-            <span className="toolbar-hint">{selected.processName} · {selected.manualSubject ?? '空分类'}{selected.manualSubject && selected.subjectSource === 'keyword' && selected.matchedKeywordRule ? `（匹配关键词：${selected.matchedKeywordRule}）` : null}{selected.manualSubject && selected.subjectSource === 'manual' ? '（手动指定）' : null}{selected.manualSubject && selected.subjectSource === 'stored' ? '（历史快照）' : null}</span>
+            <span className="toolbar-hint">{selected.manualSubject ?? '空分类'}{selected.manualSubject && selected.subjectSource === 'keyword' && selected.matchedKeywordRule ? `（匹配关键词：${selected.matchedKeywordRule}）` : null}{selected.manualSubject && selected.subjectSource === 'manual' ? '（手动指定）' : null}{selected.manualSubject && selected.subjectSource === 'stored' ? '（历史快照）' : null}</span>
           </div>
+          {actionMessage && <div className="session-detail-action" role="status">
+            <strong>{actionMessage}</strong>
+            {canUndoAction && <button className="toolbar-button active" disabled={actionBusy} onClick={async () => { setActionBusy(true); try { await api.subjectCommand('undo'); setCanUndoAction(false); setActionMessage('已撤销删除'); } finally { setActionBusy(false); } }}>撤销删除</button>}
+          </div>}
           <div className="session-detail-meta">
             <span className="toolbar-hint">{new Date(selected.startTime).toLocaleString('zh-CN', { hour12: false })} — {selected.endTime ? new Date(selected.endTime).toLocaleString('zh-CN', { hour12: false }) : '进行中'}</span>
             {selected.parallelActivities && selected.parallelActivities.length > 0 && <span className="toolbar-hint parallel-detail-line"><span className="parallel-badge">并行</span>{selected.parallelActivities.map((activity) => `${activity.processName || activity.description} ${formatDurationShort(activity.observedSeconds)}`).join('、')}（不计入时长）</span>}

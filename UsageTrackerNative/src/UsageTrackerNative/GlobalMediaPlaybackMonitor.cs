@@ -50,11 +50,8 @@ internal static class GlobalMediaPlaybackMonitor
         mediaTitle = null;
         var normalized = NormalizeProcessName(processName);
         if (string.IsNullOrWhiteSpace(normalized)) return false;
-        if (!AppAumidKeys.ContainsKey(normalized))
-        {
-            normalized = normalized + ".exe";
-            if (!AppAumidKeys.ContainsKey(normalized)) return false;
-        }
+        var matchKeys = GetAumidKeys(normalized);
+        if (matchKeys.Length == 0) return false;
 
         lock (CacheGate)
         {
@@ -68,7 +65,7 @@ internal static class GlobalMediaPlaybackMonitor
             }
         }
 
-        var result = Query(normalized);
+        var result = Query(matchKeys);
         if (result is null) return false;
         var query = result.Value;
 
@@ -89,7 +86,7 @@ internal static class GlobalMediaPlaybackMonitor
     public static bool TryGetAppPlaying(string processName, out bool hasSession, out bool playing)
         => TryGetAppState(processName, out hasSession, out playing, out _);
 
-    private static (bool hasSession, bool playing, string? title)? Query(string processName)
+    private static (bool hasSession, bool playing, string? title)? Query(IReadOnlyList<string> matchKeys)
     {
         try
         {
@@ -98,14 +95,13 @@ internal static class GlobalMediaPlaybackMonitor
                 var manager = EnsureManager();
                 if (manager is null) return (false, false, (string?)null);
 
-                var keys = AppAumidKeys[processName];
                 bool anyMatched = false;
                 bool anyPlaying = false;
                 string? title = null;
 
                 // “当前媒体会话”（最近产生播放事件的标签页）优先，其次遍历该应用的全部会话。
                 var current = manager.GetCurrentSession();
-                if (current is not null && MatchesApp(current.SourceAppUserModelId, keys))
+                if (current is not null && MatchesApp(current.SourceAppUserModelId, matchKeys))
                 {
                     anyMatched = true;
                     var currentPlaying = current.GetPlaybackInfo().PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
@@ -118,7 +114,7 @@ internal static class GlobalMediaPlaybackMonitor
 
                 foreach (var session in manager.GetSessions())
                 {
-                    if (!MatchesApp(session.SourceAppUserModelId, keys)) continue;
+                    if (!MatchesApp(session.SourceAppUserModelId, matchKeys)) continue;
                     anyMatched = true;
                     if (session.GetPlaybackInfo().PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
                     {
@@ -182,7 +178,39 @@ internal static class GlobalMediaPlaybackMonitor
         return trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? trimmed[..^4] : trimmed;
     }
 
-    private static bool MatchesApp(string? aumid, string[] keys)
+    private static string[] GetAumidKeys(string normalizedProcessName)
+    {
+        var processName = normalizedProcessName + ".exe";
+        var keys = new List<string>();
+        if (AppAumidKeys.TryGetValue(processName, out var configuredKeys))
+        {
+            keys.AddRange(configuredKeys);
+        }
+
+        // Store and packaged applications commonly use an AUMID based on the
+        // executable stem, even when the app is not in the built-in list.
+        keys.Add(normalizedProcessName);
+        switch (normalizedProcessName.ToLowerInvariant())
+        {
+            case "msedge":
+                keys.Add("microsoftedge");
+                keys.Add("edge");
+                break;
+            case "chrome":
+                keys.Add("googlechrome");
+                break;
+            case "firefox":
+                keys.Add("mozilla.firefox");
+                break;
+        }
+
+        return keys
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    private static bool MatchesApp(string? aumid, IReadOnlyList<string> keys)
     {
         if (string.IsNullOrWhiteSpace(aumid)) return false;
         foreach (var key in keys)

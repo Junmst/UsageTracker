@@ -13,6 +13,7 @@ namespace UsageTrackerNative;
 [JsonSourceGenerationOptions(WriteIndented = false)]
 [JsonSerializable(typeof(UsageTrackerState))]
 [JsonSerializable(typeof(UsageTrackerSettings))]
+[JsonSerializable(typeof(SavedDateRange))]
 [JsonSerializable(typeof(UsageSessionRecord))]
 [JsonSerializable(typeof(SubjectDefinition))]
 [JsonSerializable(typeof(SubjectParentDefinition))]
@@ -122,6 +123,8 @@ public sealed class UsageTrackerService : IDisposable
     private volatile bool _isForegroundVideoPlayback;
     private bool _lastVideoDetected;
     private DateTime _lastForegroundVideoAt;
+    private string? _lastForegroundAudioProcess;
+    private DateTime _lastForegroundAudioAt;
     public event EventHandler<SessionChangedEventArgs>? SessionChanged;
     public UsageSession? ActiveSession => _activeRecord is null ? null : ToActiveSession(_activeRecord, DateTime.Now, ResolveSubjectForDisplay(_activeRecord));
     public int IdleTimeoutMinutes { get; private set; } = DefaultIdleTimeoutMinutes;
@@ -153,6 +156,7 @@ public sealed class UsageTrackerService : IDisposable
     /// <summary>前台正在观看视频（浏览器视频/本地播放器/腾讯视频等，含音频宽限去抖）。</summary>
     public bool IsForegroundVideoPlayback => _isForegroundVideoPlayback;
     public DateTime? LastCapturedAt => _lastCaptureTime;
+    public long InputActivityVersion => SystemActivityMonitor.InputActivityVersion;
     public UsageTrackerService()
     {
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -460,6 +464,32 @@ public sealed class UsageTrackerService : IDisposable
         SaveCompactWindowOpacityImmediately();
         NativeStartupLog.LogStartupMessage("CompactWindowOpacity.Save", $"saved '{CompactWindowOpacity:0.##}' to settings.json");
     }
+    public void SetSessionsRange(string? from, string? to)
+    {
+        try
+        {
+            UsageTrackerSettings settings;
+            if (File.Exists(_settingsFilePath))
+            {
+                using var stream = File.OpenRead(_settingsFilePath);
+                settings = JsonSerializer.Deserialize(stream, UsageTrackerJsonContext.Default.UsageTrackerSettings) ?? new UsageTrackerSettings();
+            }
+            else
+            {
+                settings = new UsageTrackerSettings();
+            }
+
+            settings.SessionsRange = string.IsNullOrWhiteSpace(from) || string.IsNullOrWhiteSpace(to)
+                ? null
+                : new SavedDateRange { From = from.Trim(), To = to.Trim() };
+            WriteSettingsAtomically(_settingsFilePath, settings);
+        }
+        catch (Exception ex)
+        {
+            NativeLogger.LogStartupException("UsageTrackerService.SetSessionsRange", ex);
+            throw;
+        }
+    }
     public void SetManualIdleShortcutText(string shortcutText)
     {
         ManualIdleShortcutText = string.IsNullOrWhiteSpace(shortcutText)
@@ -489,6 +519,16 @@ public sealed class UsageTrackerService : IDisposable
         var now = DateTime.Now;
         _manualIdleStartedAt = idleStartedAt ?? now;
         _idleAwaitingClickStartedAt = _manualIdleStartedAt;
+        NativeLogger.LogStartupMessage("IdleTransition", JsonSerializer.Serialize(new
+        {
+            eventType = "enter",
+            mode = "manual",
+            trigger = "manual-command",
+            requestedAt = now,
+            idleStartedAt = _manualIdleStartedAt,
+            foregroundProcess = _activeRecord?.ProcessName,
+            windowTitle = _activeRecord?.WindowTitle
+        }));
         StartIdleClickDetection();
         _lastCaptureTime = now;
         var closed = CloseActiveSession(_manualIdleStartedAt.Value);
@@ -2163,29 +2203,44 @@ public sealed class UsageTrackerService : IDisposable
     }
     private void UpdateForegroundVideoState(WindowSnapshot snapshot, MediaPlaybackSnapshot playback, DateTime now)
     {
-        // 判定链：前台是视频窗口时，以 Windows 全局媒体会话（SMTC）的真实播放状态为准。
-        // 浏览器一律要求 SMTC 会话 + 正在播放 + 前台标签页与媒体对应，不回退音频检测——
-        // 网页提示音/广告等瞬时声音会激活浏览器音频会话，回退会导致“打开任何网页都闪绿灯”。
-        // 非浏览器播放器（PotPlayer、腾讯视频等 WebView2 宿主）可能不注册 SMTC，才回退到真实发声检测。
+        // Prefer SMTC when available. For applications that do not publish SMTC,
+        // use the foreground audio session as a conservative media fallback.
+        // Browsers still require SMTC + an active media tab to avoid notification sounds
+        // turning every ordinary web page into a video state.
         var detected = false;
         bool smtcHasSession = false, smtcPlaying = false;
         string? smtcTitle = null;
-        if (IsVideoPlaybackSurface(snapshot))
+        var isVideoSurface = IsVideoPlaybackSurface(snapshot);
+        var isMusicSurface = IsMusicPlaybackSurface(snapshot);
+        var isBrowser = IsBrowserProcess(snapshot.ProcessName);
+        var foregroundAudioPlaying = IsForegroundAudioPlayback(snapshot, playback);
+        if (foregroundAudioPlaying)
         {
-            var isBrowser = IsBrowserProcess(snapshot.ProcessName);
-            // 注意：TryGetAppState 只调用一次，把 SMTC hasSession/playing/title 全部 out 出来。
-            var smtcQueried = GlobalMediaPlaybackMonitor.TryGetAppState(snapshot.ProcessName, out smtcHasSession, out smtcPlaying, out smtcTitle);
-            if (smtcQueried && smtcHasSession)
-            {
-                // 浏览器里后台标签页也可能在放视频：仅当前台页面与正在播放的媒体确实对应时才算“在看视频”。
-                detected = smtcPlaying && (!isBrowser || IsActiveTabPlayingMedia(snapshot.WindowTitle, smtcTitle));
-            }
-            else if (!isBrowser)
-            {
-                detected = IsForegroundAudioPlayback(snapshot, playback);
-            }
-
+            _lastForegroundAudioProcess = NormalizeProcessName(snapshot.ProcessName);
+            _lastForegroundAudioAt = now;
         }
+
+        var smtcQueried = !IsShellOrSystemSurface(snapshot)
+            && GlobalMediaPlaybackMonitor.TryGetAppState(snapshot.ProcessName, out smtcHasSession, out smtcPlaying, out smtcTitle);
+        if (smtcQueried && smtcHasSession)
+        {
+            // Music players are media sessions too, but should not turn on the video indicator.
+            detected = !isMusicSurface
+                && smtcPlaying
+                && (!isBrowser || IsActiveTabPlayingMedia(snapshot.WindowTitle, smtcTitle));
+        }
+        else if (!isBrowser && !isMusicSurface && !IsShellOrSystemSurface(snapshot))
+        {
+            // Unknown video applications often expose only an audio session (for example
+            // packaged players). Treat sustained foreground playback as video/media activity.
+            detected = foregroundAudioPlaying;
+        }
+
+        if (!detected && isVideoSurface && HasRecentForegroundAudio(snapshot, ForegroundVideoPlaybackGracePeriod))
+        {
+            detected = true;
+        }
+
         if (detected)
         {
             _lastForegroundVideoAt = now;
@@ -2193,7 +2248,12 @@ public sealed class UsageTrackerService : IDisposable
         if (detected != _lastVideoDetected)
         {
             _lastVideoDetected = detected;
-            NativeLogger.LogStartupMessage("VideoState", $"detected={detected}, proc={snapshot.ProcessName}, title='{snapshot.WindowTitle}'");
+            NativeLogger.LogStartupMessage(
+                "VideoState",
+                $"detected={detected}, proc={snapshot.ProcessName}, title='{snapshot.WindowTitle}', "
+                + $"smtcHasSession={smtcHasSession}, smtcPlaying={smtcPlaying}, "
+                + $"foregroundAudio={foregroundAudioPlaying}, "
+                + $"activeRenderProcesses=[{string.Join(",", playback.ActiveProcessNames)}]");
         }
         _isForegroundVideoPlayback = detected || _lastForegroundVideoAt != default && now - _lastForegroundVideoAt <= ForegroundVideoIndicationGrace;
     }
@@ -2234,6 +2294,8 @@ public sealed class UsageTrackerService : IDisposable
         _isForegroundVideoPlayback = false;
         _lastVideoDetected = false;
         _lastForegroundVideoAt = default;
+        _lastForegroundAudioProcess = null;
+        _lastForegroundAudioAt = default;
     }
 
     private IdleMediaProtectionDecision EvaluateIdleMediaProtection(WindowSnapshot snapshot, TimeSpan idleDuration, MediaPlaybackSnapshot playback, IReadOnlyList<string> stableParallelProcesses)
@@ -2246,6 +2308,11 @@ public sealed class UsageTrackerService : IDisposable
             && (_isForegroundVideoPlayback || HasRecentForegroundAudio(snapshot, ForegroundVideoPlaybackGracePeriod)))
         {
             return IdleMediaProtectionDecision.Protected("ForegroundBilibiliSurface", CreateParallelSnapshot(stableParallelProcesses.FirstOrDefault(), idleDuration));
+        }
+
+        if (_isForegroundVideoPlayback)
+        {
+            return IdleMediaProtectionDecision.Protected("ForegroundVideoPlayback", CreateParallelSnapshot(stableParallelProcesses.FirstOrDefault(), idleDuration));
         }
 
         if (playback.HasAnyPlayback)
@@ -2328,7 +2395,16 @@ public sealed class UsageTrackerService : IDisposable
             return true;
         }
 
-        // 前台 UI 进程没找到播放会话时，回退查它的已知播放子进程（如腾讯视频的 TMPThumbHD.exe）。
+        // Generic process-tree matching covers renderer/player descendants for
+        // applications whose child executable names are not known in advance.
+        if (playback.ActiveProcessIds.Any(processId =>
+                ProcessTreeMatcher.IsSameOrDescendant(processId, snapshot.ProcessId)))
+        {
+            return true;
+        }
+
+        // Keep the explicit fallback for unusual players that are detached from
+        // the foreground process tree (for example Tencent Video's player host).
         if (ForegroundToChildPlayerMap.TryGetValue(snapshot.ProcessName, out var childNames))
         {
             foreach (var child in childNames)
@@ -2357,6 +2433,8 @@ public sealed class UsageTrackerService : IDisposable
             _parallelAudioStates[processName] = state;
         }
 
+        _lastForegroundAudioProcess = processName;
+        _lastForegroundAudioAt = DateTime.Now;
         state.AudibleSamples++;
         state.SilentSamples = 0;
         state.LastAudibleAt = DateTime.Now;
@@ -2365,6 +2443,13 @@ public sealed class UsageTrackerService : IDisposable
     private bool HasRecentForegroundAudio(WindowSnapshot snapshot, TimeSpan gracePeriod)
     {
         var processName = NormalizeProcessName(snapshot.ProcessName);
+        if (string.Equals(_lastForegroundAudioProcess, processName, StringComparison.OrdinalIgnoreCase)
+            && _lastForegroundAudioAt != default
+            && DateTime.Now - _lastForegroundAudioAt <= gracePeriod)
+        {
+            return true;
+        }
+
         return _parallelAudioStates.TryGetValue(processName, out var state)
             && state.LastAudibleAt != default
             && DateTime.Now - state.LastAudibleAt <= gracePeriod;
@@ -2587,6 +2672,7 @@ public sealed class UsageTrackerService : IDisposable
             || ProcessEquals(process, "vlc.exe")
             || ProcessEquals(process, "mpv.exe")
             || ProcessEquals(process, "BiliBili.exe")
+            || ProcessEquals(process, "kazumi.exe")
             || ProcessEquals(process, "QQLive.exe"))
         {
             return true;
@@ -2706,6 +2792,20 @@ public sealed class UsageTrackerService : IDisposable
             var idleStartedAt = now - idleDuration;
             _manualIdleStartedAt = idleStartedAt;
             _idleAwaitingClickStartedAt = idleStartedAt;
+            NativeLogger.LogStartupMessage("IdleTransition", JsonSerializer.Serialize(new
+            {
+                eventType = "enter",
+                mode = "automatic",
+                detectedAt = now,
+                idleStartedAt,
+                idleDurationMs = (long)idleDuration.TotalMilliseconds,
+                idleTimeoutMs = (long)IdleTimeout.TotalMilliseconds,
+                mediaProtectionReason = mediaProtection.Reason,
+                foregroundProcess = snapshot.ProcessName,
+                foregroundProcessId = snapshot.ProcessId,
+                windowTitle = snapshot.WindowTitle,
+                activeRenderProcesses = playbackSnapshot.ActiveProcessNames
+            }));
             StartIdleClickDetection();
             var closedForIdle = CloseActiveSession(idleStartedAt);
             LogIdleMediaDecision(snapshot, idleDuration, mediaProtection);
@@ -4066,10 +4166,6 @@ public sealed class UsageTrackerService : IDisposable
     {
         return SearchExpressionMatcher.ResolveSubjectByKeywordRules(_subjectDefinitions, _subjectKeywordRules, processName, windowTitle);
     }
-    private string? MatchPrimaryTitleSubjectByKeyword(string windowTitle)
-    {
-        return SearchExpressionMatcher.ResolvePrimaryTitleSubjectByKeywordRules(_subjectDefinitions, _subjectKeywordRules, windowTitle);
-    }
     private void RemoveInvalidKeywordRules()
     {
         var validSubjects = _subjectDefinitions
@@ -4207,7 +4303,7 @@ public sealed class UsageTrackerService : IDisposable
     }
     private string? ResolveSubjectForDisplay(UsageSessionRecord record)
     {
-        // 按记录自身时间解析：当日模式的分类修改不得追溯改变历史记录的显示。
+        // 手动分类按记录自身时间解析；自动分类始终按当前关键词重算，不回退到旧快照。
         return ResolveSubjectAtTime(
             record.ProcessName,
             record.WindowTitle,
@@ -4216,48 +4312,24 @@ public sealed class UsageTrackerService : IDisposable
     }
     private void RefreshTodayUnmanualSnapshots()
     {
-        // 关键词规则变化时重估全部记录。每条记录按其自身时间查手动分类时间线：
-        // 该时刻存在手动分类节点则尊重手动结果（历史快照不被现在的关键词改动波及），
-        // 否则按当前关键词规则重新归类。
+        // 与展示使用同一解析器：保留记录所属时刻的手动分类，其余按当前关键词重算。
+        // 包括“有分类 -> null”的变化，必须写回数据库以清除旧自动分类快照。
         foreach (var record in _history)
         {
-            var classificationKey = BuildClassificationKey(record.ProcessName, record.WindowTitle);
-            _manualSubjectScopes.TryGetValue(classificationKey, out var timeline);
-            var hasAssignment = ClassificationResolver.TryGetManualSubjectAt(timeline, record.StartTime, out var assignment);
-            var hasUserOverride = hasAssignment
-                && !string.IsNullOrWhiteSpace(assignment)
-                && assignment != ClassificationResolver.EmptySubjectMarker;
-
-            if (hasUserOverride)
+            var subject = ResolveSubjectForDisplay(record);
+            if (!string.Equals(record.ManualSubject, subject, StringComparison.Ordinal))
             {
-                // 该记录所属时刻有手动分类 — 尊重历史快照
-                record.ManualSubject = ClassificationResolver.NormalizeSubject(assignment);
-            }
-            else
-            {
-                // 自动分类（含该时刻被用户置空的记录）— 按当前关键词规则重新评估
-                record.ManualSubject = MatchSubjectByKeyword(record.ProcessName, record.WindowTitle);
-                lock (_saveLock)
-                {
-                    if (!string.IsNullOrWhiteSpace(record.ManualSubject))
-                    {
-                        _dirtyRecordIds.Add(record.Id);
-                        _dirtyRecords[record.Id] = record;
-                    }
-                }
+                record.ManualSubject = subject;
+                MarkRecordDirty(record);
             }
         }
         if (_activeRecord is not null)
         {
-            var activeKey = BuildClassificationKey(_activeRecord.ProcessName, _activeRecord.WindowTitle);
-            if (_manualSubjects.TryGetValue(activeKey, out var activeOverride)
-                && activeOverride != ClassificationResolver.EmptySubjectMarker)
+            var subject = ResolveSubjectForDisplay(_activeRecord);
+            if (!string.Equals(_activeRecord.ManualSubject, subject, StringComparison.Ordinal))
             {
-                _activeRecord.ManualSubject = ClassificationResolver.NormalizeSubject(activeOverride);
-            }
-            else
-            {
-                _activeRecord.ManualSubject = MatchSubjectByKeyword(_activeRecord.ProcessName, _activeRecord.WindowTitle);
+                _activeRecord.ManualSubject = subject;
+                MarkActiveSessionDirty();
             }
         }
         QueueIncrementalSave();
@@ -4364,7 +4436,7 @@ public sealed class UsageTrackerService : IDisposable
         var isMouseButtonDown = IsAnyMouseButtonDown();
         if (isMouseButtonDown && !_wasMouseButtonDown)
         {
-            ExitIdleAwaitingClick();
+            ExitIdleAwaitingClick("mouse-button-press", "buttonDownEdge=true");
             _wasMouseButtonDown = isMouseButtonDown;
             return;
         }
@@ -4384,7 +4456,9 @@ public sealed class UsageTrackerService : IDisposable
         // 自动空闲与手动空闲一视同仁——键盘操作就是明确的用户活动，不应要求必须点击鼠标。
         if (SystemActivityMonitor.TryGetIdleDuration(out var idleDuration) && idleDuration < TimeSpan.FromSeconds(2))
         {
-            ExitIdleAwaitingClick();
+            ExitIdleAwaitingClick(
+                "keyboard-mouse-input",
+                $"systemInputIdleMs={(long)idleDuration.TotalMilliseconds};resumeThresholdMs=2000");
             return;
         }
 
@@ -4397,7 +4471,9 @@ public sealed class UsageTrackerService : IDisposable
             var dy = currentPos.Y - lastCursorPos.Y;
             if (dx * dx + dy * dy >= CursorResumeDistanceSquared)
             {
-                ExitIdleAwaitingClick();
+                ExitIdleAwaitingClick(
+                    "cursor-moved",
+                    $"dx={dx};dy={dy};distanceSquared={dx * dx + dy * dy};thresholdSquared={CursorResumeDistanceSquared}");
                 return;
             }
         }
@@ -4408,15 +4484,42 @@ public sealed class UsageTrackerService : IDisposable
 
         // 恢复条件4：媒体播放恢复（如空格恢复视频播放后前台进程重新出声）
         var foreground = ForegroundWindowTracker.GetCurrent();
-        if (foreground is not null && MediaPlaybackMonitor.IsProcessPlaying(foreground.ProcessId))
+        if (foreground is not null
+            && MediaPlaybackMonitor.TryGetPlaybackSnapshot(foreground.ProcessId, out var playback)
+            && playback.IsPreferredProcessPlaying)
         {
-            ExitIdleAwaitingClick();
+            ExitIdleAwaitingClick(
+                "foreground-playback",
+                $"preferredProcessPlaying=true;activeRenderProcesses={string.Join(",", playback.ActiveProcessNames)}",
+                foreground);
             return;
         }
     }
 
-    private void ExitIdleAwaitingClick()
+    private void ExitIdleAwaitingClick(string reason, string? evidence = null, WindowSnapshot? foreground = null)
     {
+        if (_idleAwaitingClickStartedAt is not { } idleStartedAt)
+        {
+            return;
+        }
+
+        var now = DateTime.Now;
+        foreground ??= ForegroundWindowTracker.GetCurrent();
+        var inputCheckSucceeded = SystemActivityMonitor.TryGetIdleDuration(out var inputIdleDuration);
+        NativeLogger.LogStartupMessage("IdleTransition", JsonSerializer.Serialize(new
+        {
+            eventType = "exit",
+            mode = _manualIdleRequested ? "manual" : "automatic",
+            reason,
+            idleStartedAt,
+            detectedAt = now,
+            idleDurationMs = (long)(now - idleStartedAt).TotalMilliseconds,
+            foregroundProcess = foreground?.ProcessName,
+            foregroundProcessId = foreground?.ProcessId,
+            windowTitle = foreground?.WindowTitle,
+            systemInputIdleMs = inputCheckSucceeded ? (long?)inputIdleDuration.TotalMilliseconds : null,
+            evidence
+        }));
         _manualIdleRequested = false;
         _manualIdleStartedAt = null;
         _idleAwaitingClickStartedAt = null;
@@ -4531,8 +4634,14 @@ public sealed class UsageTrackerSettings
     public int? IdleTimeoutMinutes { get; set; }
     // 桌面悬浮小窗背景不透明度（0.1~1），仅作用于小窗背景，文字与状态灯始终不透明；缺省 1 为不透明。
     public double? CompactWindowOpacity { get; set; }
+    public SavedDateRange? SessionsRange { get; set; }
     public string? ManualIdleShortcutText { get; set; }
     public string? SubjectDeleteBehavior { get; set; }
+}
+public sealed class SavedDateRange
+{
+    public string From { get; set; } = string.Empty;
+    public string To { get; set; } = string.Empty;
 }
 public sealed class UsageTrackerState
 {
@@ -4616,6 +4725,22 @@ internal sealed class ParallelAudioStabilityState
 }
 public static class SystemActivityMonitor
 {
+    private static readonly object InputActivityLock = new();
+    private static bool _hasLastInputTimestamp;
+    private static uint _lastInputTimestamp;
+    private static long _inputActivityVersion;
+
+    public static long InputActivityVersion
+    {
+        get
+        {
+            lock (InputActivityLock)
+            {
+                return _inputActivityVersion;
+            }
+        }
+    }
+
     public static bool IsIdle(TimeSpan threshold)
     {
         return TryGetIdleDuration(out var idleDuration) && idleDuration >= threshold;
@@ -4640,6 +4765,18 @@ public static class SystemActivityMonitor
         {
             return null;
         }
+
+        lock (InputActivityLock)
+        {
+            if (_hasLastInputTimestamp && _lastInputTimestamp != lastInputInfo.dwTime)
+            {
+                _inputActivityVersion++;
+            }
+
+            _lastInputTimestamp = lastInputInfo.dwTime;
+            _hasLastInputTimestamp = true;
+        }
+
         var idleMilliseconds = Environment.TickCount64 - lastInputInfo.dwTime;
         return TimeSpan.FromMilliseconds(Math.Max(0, idleMilliseconds));
     }

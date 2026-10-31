@@ -62,6 +62,13 @@ public sealed class SettingsSnapshot
     public Dictionary<string, List<ManualSubjectScope>>? ManualSubjectScopes { get; set; }
     public Dictionary<string, List<string>>? SubjectKeywordRules { get; set; }
     public List<SubjectDefinitionDto>? SubjectDefinitions { get; set; }
+    public SavedDateRange? SessionsRange { get; set; }
+}
+
+public sealed class SavedDateRange
+{
+    public string From { get; set; } = string.Empty;
+    public string To { get; set; } = string.Empty;
 }
 
 public sealed class SubjectDefinitionDto

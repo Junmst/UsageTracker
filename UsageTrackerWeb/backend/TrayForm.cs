@@ -424,7 +424,7 @@ public sealed class TrayForm : Form
     {
         if (_closingForExit) return;
         _closingForExit = true;
-        await NativeControlClient.StopAsync();
+        await NativeControlClient.StopAsync("tray-exit");
         await WaitForNativeExitAsync();
         _notifyIcon.Visible = false;
         await _host.StopAsync();

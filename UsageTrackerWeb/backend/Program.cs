@@ -382,6 +382,7 @@ app.MapGet("/api/settings", () =>
             subjectDefinitions = snapshot.SubjectDefinitions ?? new List<SubjectDefinitionDto>(),
             idleTimeoutMinutes = snapshot.IdleTimeoutMinutes,
             compactWindowOpacity = snapshot.CompactWindowOpacity
+            ,sessionsRange = snapshot.SessionsRange
         };
     });
 
@@ -503,6 +504,20 @@ app.MapPost("/api/settings/compact-opacity", async (JsonElement body, Cancellati
     return Results.NoContent();
 });
 
+app.MapPost("/api/settings/sessions-range", async (JsonElement body, CancellationToken cancellationToken) =>
+{
+    var from = body.TryGetProperty("from", out var fromValue) && fromValue.ValueKind == JsonValueKind.String ? fromValue.GetString() : null;
+    var to = body.TryGetProperty("to", out var toValue) && toValue.ValueKind == JsonValueKind.String ? toValue.GetString() : null;
+    if ((from is null) != (to is null)) return Results.BadRequest(new { error = "区间日期必须同时设置或同时清除" });
+    if (from is not null && (!DateTime.TryParseExact(from, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedFrom)
+        || !DateTime.TryParseExact(to, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedTo)
+        || parsedFrom > parsedTo)) return Results.BadRequest(new { error = "区间日期无效" });
+    var response = await NativeControlClient.SendWebCommandAsync("settings-set-sessions-range", new { from, to }, cancellationToken);
+    if (response?.Ok != true) return Results.Problem(response?.Error ?? "区间配置保存失败", statusCode: 503);
+    InvalidateWebCaches();
+    return Results.NoContent();
+});
+
 app.MapGet("/api/subject-management", async (CancellationToken cancellationToken) =>
 {
     var payload = await GetCachedAsync("subject-management", TimeSpan.FromSeconds(15), async () =>
@@ -563,7 +578,7 @@ app.MapPost("/api/agent/start", async (CancellationToken cancellationToken) =>
 
 app.MapPost("/api/agent/restart", async (CancellationToken cancellationToken) =>
 {
-    await NativeControlClient.StopAsync(cancellationToken);
+    await NativeControlClient.StopAsync("api-restart", cancellationToken);
     await Task.Delay(500, cancellationToken);
     var response = await NativeControlClient.StartAsync(cancellationToken);
     return response?.Ok == true ? Results.NoContent() : Results.Problem(response?.Error ?? "无法重启后台记录程序", statusCode: 503);
@@ -594,7 +609,7 @@ app.MapPost("/api/agent/compact", () => Results.Conflict(new { error = "Web-only
 
 app.MapPost("/api/agent/exit", async (CancellationToken cancellationToken) =>
 {
-    var ok = await NativeControlClient.StopAsync(cancellationToken);
+    var ok = await NativeControlClient.StopAsync("api-exit", cancellationToken);
     return ok ? Results.NoContent() : Results.Problem("后台记录程序未响应", statusCode: 503);
 });
 
@@ -698,6 +713,22 @@ app.MapDelete("/api/web-preferences/range", () =>
     return Results.NoContent();
 });
 
+app.MapPost("/api/web-preferences/sessions-range", (SavedOverviewRange range) =>
+{
+    if (string.IsNullOrWhiteSpace(range.From) || string.IsNullOrWhiteSpace(range.To)
+        || !DateTime.TryParseExact(range.From, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var from)
+        || !DateTime.TryParseExact(range.To, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var to)
+        || from > to)
+        return Results.BadRequest(new { error = "区间日期无效" });
+    return Json(webPreferences.SaveSessionsRange(range.From, range.To));
+});
+
+app.MapDelete("/api/web-preferences/sessions-range", () =>
+{
+    webPreferences.ClearSessionsRange();
+    return Results.NoContent();
+});
+
 app.MapPost("/api/browser-presence", (HttpRequest request) =>
 {
     if (!IsLocalWebRequest(request, port))
@@ -742,12 +773,20 @@ app.MapGet("/api/browser-presence", () =>
     });
 });
 
-app.MapGet("/api/search", (string? q, string? subjectQuery, int? skip, int? take, string? date, bool? allHistory, string? mode, string? subject) =>
+app.MapGet("/api/search", (string? q, string? subjectQuery, int? skip, int? take, string? date, bool? allHistory, string? mode, string? subject, string? rangeFrom, string? rangeTo) =>
 {
-    if (DateTime.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var selectedDate))
+    if (DateTime.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var selectedDate)
+        && (string.IsNullOrWhiteSpace(rangeFrom) && string.IsNullOrWhiteSpace(rangeTo)
+            || DateTime.TryParseExact(rangeFrom, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedFrom)
+            && DateTime.TryParseExact(rangeTo, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedTo)
+            && parsedFrom <= parsedTo))
     {
-        return Json(store.SearchAdvanced(q, skip ?? 0, take ?? 50, selectedDate, allHistory == true, mode, settingsReader.Load().SubjectDefinitions ?? [], subject, subjectQuery));
+        DateTime? from = DateTime.TryParseExact(rangeFrom, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var rangeStart) ? rangeStart : null;
+        DateTime? to = DateTime.TryParseExact(rangeTo, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var rangeEnd) ? rangeEnd : null;
+        return Json(store.SearchAdvanced(q, skip ?? 0, take ?? 50, selectedDate, allHistory == true, mode, settingsReader.Load().SubjectDefinitions ?? [], subject, subjectQuery, from, to));
     }
+
+    if (!string.IsNullOrWhiteSpace(rangeFrom) || !string.IsNullOrWhiteSpace(rangeTo)) return Results.BadRequest(new { error = "区间日期无效" });
 
     return Json(store.Search(q, skip ?? 0, take ?? 50));
 });

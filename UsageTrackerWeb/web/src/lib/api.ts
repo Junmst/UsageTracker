@@ -85,6 +85,7 @@ export interface SubjectDefinition {
 
 export interface WebPreferences {
   overviewRange?: { from: string; to: string } | null;
+  sessionsRange?: { from: string; to: string } | null;
 }
 
 export interface SavedHotkey {
@@ -127,6 +128,7 @@ export interface SettingsSnapshot {
   subjectDefinitions: SubjectDefinition[];
   idleTimeoutMinutes?: number | null;
   compactWindowOpacity?: number | null;
+  sessionsRange?: { from: string; to: string } | null;
 }
 
 export interface SubjectManagementSnapshot {
@@ -249,9 +251,9 @@ export const api = {
   subjectCommand: (command: string, args: Record<string, unknown> = {}) => send<{ success: boolean; message?: string; data?: unknown }>('/api/subject-management/command', 'POST', { command, args }),
   searchVersion: (forceRefresh = false) =>
     get<{ version: string }>('/api/search-version', 0, forceRefresh),
-  search: (q: string, skip = 0, take = 50, forceRefresh = false, options?: { date?: string; allHistory?: boolean; mode?: string; subject?: string | null; subjectQuery?: string }) =>
+  search: (q: string, skip = 0, take = 50, forceRefresh = false, options?: { date?: string; allHistory?: boolean; mode?: string; subject?: string | null; subjectQuery?: string; rangeFrom?: string; rangeTo?: string }) =>
     get<SearchResult>(
-      `/api/search?${new URLSearchParams({ q, skip: String(skip), take: String(take), ...(options?.date ? { date: options.date } : {}), ...(options?.allHistory ? { allHistory: 'true' } : {}), ...(options?.mode ? { mode: options.mode } : {}), ...(options?.subject ? { subject: options.subject } : {}), ...(options?.subjectQuery ? { subjectQuery: options.subjectQuery } : {}) })}`,
+      `/api/search?${new URLSearchParams({ q, skip: String(skip), take: String(take), ...(options?.date ? { date: options.date } : {}), ...(options?.allHistory ? { allHistory: 'true' } : {}), ...(options?.mode ? { mode: options.mode } : {}), ...(options?.subject ? { subject: options.subject } : {}), ...(options?.subjectQuery ? { subjectQuery: options.subjectQuery } : {}), ...(options?.rangeFrom ? { rangeFrom: options.rangeFrom } : {}), ...(options?.rangeTo ? { rangeTo: options.rangeTo } : {}) })}`,
       15_000,
       forceRefresh
     ),
@@ -276,6 +278,9 @@ export const api = {
   saveOverviewRange: (from: string, to: string) =>
     send<WebPreferences>('/api/web-preferences/range', 'POST', { from, to }),
   clearOverviewRange: () => send<void>('/api/web-preferences/range', 'DELETE'),
+  saveSessionsRange: (from: string, to: string) => send<WebPreferences>('/api/web-preferences/sessions-range', 'POST', { from, to }),
+  clearSessionsRange: () => send<void>('/api/web-preferences/sessions-range', 'DELETE'),
+  saveSessionsSettingsRange: (from: string | null, to: string | null) => send<void>('/api/settings/sessions-range', 'POST', { from, to }),
   transferExport: (kind: 'usage' | 'settings' | 'full') => send<TransferExportResult>('/api/transfer/export', 'POST', { kind }),
   transferUpload: async (file: File) => {
     const form = new FormData();

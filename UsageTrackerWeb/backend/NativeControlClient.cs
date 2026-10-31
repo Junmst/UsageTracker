@@ -21,7 +21,8 @@ internal sealed record AgentStatusDto(
     string? ActiveProcessName,
     string? ActiveWindowTitle,
     DateTime? ActiveStartTime,
-    DateTime? LastCapturedAt);
+    DateTime? LastCapturedAt,
+    long InputActivityVersion);
 
 internal static class NativeControlClient
 {
@@ -51,10 +52,14 @@ internal static class NativeControlClient
         return await StartAndWaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    public static async Task<bool> StopAsync(CancellationToken cancellationToken = default)
+    public static Task<bool> StopAsync(CancellationToken cancellationToken = default)
+        => StopAsync("unspecified", cancellationToken);
+
+    public static async Task<bool> StopAsync(string source, CancellationToken cancellationToken = default)
     {
         _suppressAutoStartUntilUtc = DateTime.UtcNow.AddMinutes(10);
-        var response = await SendDetailedAsync("exit", 2500, cancellationToken).ConfigureAwait(false);
+        var normalizedSource = string.IsNullOrWhiteSpace(source) ? "unspecified" : source.Trim().Replace(':', '_');
+        var response = await SendDetailedAsync($"exit:{normalizedSource}", 2500, cancellationToken).ConfigureAwait(false);
         return response?.Ok == true;
     }
 

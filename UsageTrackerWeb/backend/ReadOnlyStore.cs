@@ -491,10 +491,16 @@ public sealed class ReadOnlyStore
         string? mode,
         IReadOnlyList<SubjectDefinitionDto> definitions,
         string? subjectFilter = null,
-        string? subjectExpression = null)
+        string? subjectExpression = null,
+        DateTime? rangeFrom = null,
+        DateTime? rangeTo = null)
     {
-        var start = allHistory ? DateTime.MinValue : UsageTimeRange.GetDayStart(date);
-        var end = allHistory ? DateTime.Now.AddSeconds(1) : UsageTimeRange.GetDayEnd(date);
+        var start = rangeFrom.HasValue && rangeTo.HasValue
+            ? UsageTimeRange.GetDayStart(rangeFrom.Value)
+            : allHistory ? DateTime.MinValue : UsageTimeRange.GetDayStart(date);
+        var end = rangeFrom.HasValue && rangeTo.HasValue
+            ? UsageTimeRange.GetDayEnd(rangeTo.Value)
+            : allHistory ? DateTime.Now.AddSeconds(1) : UsageTimeRange.GetDayEnd(date);
         var normalizedMode = string.IsNullOrWhiteSpace(mode) ? "all" : mode.Trim().ToLowerInvariant();
         var lookup = BuildSubjectLookup(definitions);
         var sessions = GetSessionsIntersecting(start, end)

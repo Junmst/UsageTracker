@@ -44,6 +44,8 @@ internal sealed class CompactStatusForm : Form
     private Color _dotColor = Color.Gray;
     private bool _breathing;
     private DateTime _breathStartedAt = DateTime.Now;
+    private DateTime _inputFlashStartedAt = DateTime.MinValue;
+    private long? _lastInputActivityVersion;
     private double _backgroundOpacity = 1.0;
     private int _textWidth = 1;
 
@@ -316,6 +318,13 @@ internal sealed class CompactStatusForm : Form
             return;
         }
 
+        if (_lastInputActivityVersion is { } lastVersion
+            && status.InputActivityVersion != lastVersion)
+        {
+            _inputFlashStartedAt = DateTime.Now;
+        }
+        _lastInputActivityVersion = status.InputActivityVersion;
+
         SetTitle(status.ActiveWindowTitle);
 
         if (status.Tracking)
@@ -492,7 +501,20 @@ internal sealed class CompactStatusForm : Form
 
             // 时长（右对齐，宽 76，右留 6px）
             var durationRect = new Rectangle(WindowWidth - 6 - 76, 0, 76, WindowHeight);
-            using var durationBrush = new SolidBrush(palette.TextSecondary);
+            var durationColor = palette.TextSecondary;
+            if (_inputFlashStartedAt != DateTime.MinValue)
+            {
+                var flashDuration = (DateTime.Now - _inputFlashStartedAt).TotalMilliseconds;
+                if (flashDuration < 520)
+                {
+                    durationColor = flashDuration < 260 ? palette.Accent : palette.TextSecondary;
+                }
+                else
+                {
+                    _inputFlashStartedAt = DateTime.MinValue;
+                }
+            }
+            using var durationBrush = new SolidBrush(durationColor);
             graphics.DrawString(_durationText, _durationFont, durationBrush, durationRect, _durationFormat);
         }
 

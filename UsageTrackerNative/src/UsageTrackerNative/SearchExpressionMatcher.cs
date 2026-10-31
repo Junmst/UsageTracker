@@ -38,49 +38,6 @@ public static class SearchExpressionMatcher
         return GetTermCount(expression) > 1;
     }
 
-    public static string? ResolvePrimaryTitleSubjectByKeywordRules(
-        IEnumerable<SubjectDefinition> definitions,
-        IReadOnlyDictionary<string, List<string>> keywordRules,
-        string windowTitle)
-    {
-        var titleParts = BrowserWindowTitleParts.From(windowTitle);
-        if (string.Equals(titleParts.PrimaryTitle, titleParts.FullTitle, StringComparison.Ordinal))
-        {
-            return null;
-        }
-
-        var matches = new List<SubjectKeywordRuleMatch>();
-        var order = 0;
-        foreach (var definition in definitions)
-        {
-            foreach (var directChild in definition.Children)
-            {
-                AddPrimaryTitleMatchingRules(matches, directChild, keywordRules, titleParts, order++);
-            }
-
-            foreach (var parent in definition.Parents)
-            {
-                foreach (var child in parent.Children)
-                {
-                    AddPrimaryTitleMatchingRules(matches, child, keywordRules, titleParts, order++);
-                }
-
-                AddPrimaryTitleMatchingRules(matches, parent.Name, keywordRules, titleParts, order++);
-            }
-
-            AddPrimaryTitleMatchingRules(matches, definition.Name, keywordRules, titleParts, order++);
-        }
-
-        return matches
-            .OrderByDescending(match => match.MatchedTermMaxLength)
-            .ThenByDescending(match => match.TermCount)
-            .ThenByDescending(match => match.ExpressionLength)
-            .ThenBy(match => match.SubjectOrder)
-            .ThenBy(match => match.RuleOrder)
-            .FirstOrDefault()
-            ?.Subject;
-    }
-
     public static string? ResolveSubjectByKeywordRules(
         IEnumerable<SubjectDefinition> definitions,
         IReadOnlyDictionary<string, List<string>> keywordRules,
@@ -98,30 +55,30 @@ public static class SearchExpressionMatcher
     {
         var matches = new List<SubjectKeywordRuleMatch>();
         var order = 0;
-        var titleParts = BrowserWindowTitleParts.From(windowTitle);
+        var title = NormalizeTitle(windowTitle);
 
         foreach (var definition in definitions)
         {
             foreach (var directChild in definition.Children)
             {
-                AddMatchingRules(matches, directChild, keywordRules, processName, titleParts, order++);
+                AddMatchingRules(matches, directChild, keywordRules, processName, title, order++);
             }
 
             foreach (var parent in definition.Parents)
             {
                 foreach (var child in parent.Children)
                 {
-                    AddMatchingRules(matches, child, keywordRules, processName, titleParts, order++);
+                    AddMatchingRules(matches, child, keywordRules, processName, title, order++);
                 }
 
-                AddMatchingRules(matches, parent.Name, keywordRules, processName, titleParts, order++);
+                AddMatchingRules(matches, parent.Name, keywordRules, processName, title, order++);
             }
 
-            AddMatchingRules(matches, definition.Name, keywordRules, processName, titleParts, order++);
+            AddMatchingRules(matches, definition.Name, keywordRules, processName, title, order++);
         }
 
         var winner = matches
-            .OrderByDescending(match => match.MatchPriority)
+            .OrderByDescending(match => match.MatchedTextLength)
             .ThenByDescending(match => match.MatchedTermMaxLength)
             .ThenByDescending(match => match.TermCount)
             .ThenByDescending(match => match.ExpressionLength)
@@ -129,7 +86,7 @@ public static class SearchExpressionMatcher
             .ThenBy(match => match.RuleOrder)
             .FirstOrDefault();
 
-        return winner is null ? null : new KeywordRuleHit(winner.Subject, winner.Rule, winner.MatchPriority == 2);
+        return winner is null ? null : new KeywordRuleHit(winner.Subject, winner.Rule);
     }
 
     // 命中词项的最大字面长度：多个关键词都命中时，覆盖文本越长越精准。
@@ -158,12 +115,27 @@ public static class SearchExpressionMatcher
         return best;
     }
 
+    private static int GetMatchedTextLength(string expression, params string[] domains)
+    {
+        var terms = expression.Split(OperatorChars, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var matchedLength = terms
+            .Where(term => domains.Any(domain => domain.Contains(term, StringComparison.OrdinalIgnoreCase)))
+            .Sum(term => term.Length);
+        var hasAnd = expression.Any(value => value is '*' or '＊' or '&');
+        return hasAnd
+            ? matchedLength
+            : terms.Where(term => domains.Any(domain => domain.Contains(term, StringComparison.OrdinalIgnoreCase)))
+                .Select(term => term.Length)
+                .DefaultIfEmpty()
+                .Max();
+    }
+
     private static void AddMatchingRules(
         List<SubjectKeywordRuleMatch> matches,
         string subject,
         IReadOnlyDictionary<string, List<string>> keywordRules,
         string processName,
-        BrowserWindowTitleParts titleParts,
+        string windowTitle,
         int subjectOrder)
     {
         if (!keywordRules.TryGetValue(subject, out var rules))
@@ -179,118 +151,33 @@ public static class SearchExpressionMatcher
                 continue;
             }
 
-            var matchPriority = GetRuleMatchPriority(rule, processName, titleParts);
-            if (matchPriority <= 0)
+            if (!IsMatch(rule, term => processName.Contains(term, StringComparison.OrdinalIgnoreCase)
+                || windowTitle.Contains(term, StringComparison.OrdinalIgnoreCase)))
             {
                 continue;
             }
 
-            var matchedTermMaxLength = matchPriority == 2
-                ? GetLongestMatchedTermLength(rule, titleParts.PrimaryTitle)
-                : GetLongestMatchedTermLength(rule, processName, titleParts.FullTitle);
-            matches.Add(new SubjectKeywordRuleMatch(subject, subjectOrder, ruleOrder, GetTermCount(rule), rule.Trim().Length, matchPriority, matchedTermMaxLength, rule.Trim()));
+            var matchedTermMaxLength = GetLongestMatchedTermLength(rule, processName, windowTitle);
+            var matchedTextLength = GetMatchedTextLength(rule, processName, windowTitle);
+            matches.Add(new SubjectKeywordRuleMatch(subject, subjectOrder, ruleOrder, GetTermCount(rule), rule.Trim().Length, matchedTextLength, matchedTermMaxLength, rule.Trim()));
         }
     }
 
-    private static int GetRuleMatchPriority(string rule, string processName, BrowserWindowTitleParts titleParts)
+    private static string NormalizeTitle(string windowTitle)
     {
-        if (IsMatch(rule, term => titleParts.PrimaryTitle.Contains(term, StringComparison.OrdinalIgnoreCase)))
-        {
-            return 2;
-        }
-
-        return IsMatch(rule, term => processName.Contains(term, StringComparison.OrdinalIgnoreCase)
-            || titleParts.FullTitle.Contains(term, StringComparison.OrdinalIgnoreCase))
-            ? 1
-            : 0;
+        return (windowTitle ?? string.Empty)
+            .Replace("\u200B", string.Empty, StringComparison.Ordinal)
+            .Replace("\u200C", string.Empty, StringComparison.Ordinal)
+            .Replace("\u200D", string.Empty, StringComparison.Ordinal)
+            .Replace("\uFEFF", string.Empty, StringComparison.Ordinal)
+            .Trim();
     }
 
-    private static void AddPrimaryTitleMatchingRules(
-        List<SubjectKeywordRuleMatch> matches,
-        string subject,
-        IReadOnlyDictionary<string, List<string>> keywordRules,
-        BrowserWindowTitleParts titleParts,
-        int subjectOrder)
-    {
-        if (!keywordRules.TryGetValue(subject, out var rules))
-        {
-            return;
-        }
+    private sealed record SubjectKeywordRuleMatch(string Subject, int SubjectOrder, int RuleOrder, int TermCount, int ExpressionLength, int MatchedTextLength, int MatchedTermMaxLength, string Rule);
 
-        for (var ruleOrder = 0; ruleOrder < rules.Count; ruleOrder++)
-        {
-            var rule = rules[ruleOrder];
-            if (string.IsNullOrWhiteSpace(rule) || !IsMatch(rule, term => titleParts.PrimaryTitle.Contains(term, StringComparison.OrdinalIgnoreCase)))
-            {
-                continue;
-            }
+    public sealed record KeywordRuleHit(string Subject, string Rule);
 
-            var matchedTermMaxLength = GetLongestMatchedTermLength(rule, titleParts.PrimaryTitle);
-            matches.Add(new SubjectKeywordRuleMatch(subject, subjectOrder, ruleOrder, GetTermCount(rule), rule.Trim().Length, 2, matchedTermMaxLength, rule.Trim()));
-        }
-    }
-
-    private sealed record SubjectKeywordRuleMatch(string Subject, int SubjectOrder, int RuleOrder, int TermCount, int ExpressionLength, int MatchPriority, int MatchedTermMaxLength, string Rule);
-
-    // 关键词规则命中结果：Subject 为归属分类，Rule 为用户配置的规则原文（连接符原样保留），
-    // MatchedInPrimaryTitle 表示是否命中浏览器主标题（优先级高于进程名/完整标题命中）。
-    public sealed record KeywordRuleHit(string Subject, string Rule, bool MatchedInPrimaryTitle);
-
-    private readonly record struct BrowserWindowTitleParts(string FullTitle, string PrimaryTitle)
-    {
-        public static BrowserWindowTitleParts From(string windowTitle)
-        {
-            var fullTitle = NormalizeTitle(windowTitle);
-            var primaryTitle = ExtractPrimaryTitle(fullTitle);
-            return new BrowserWindowTitleParts(fullTitle, string.IsNullOrWhiteSpace(primaryTitle) ? fullTitle : primaryTitle);
-        }
-
-        private static string NormalizeTitle(string windowTitle)
-        {
-            return (windowTitle ?? string.Empty)
-                .Replace("\u200B", string.Empty, StringComparison.Ordinal)
-                .Replace("\u200C", string.Empty, StringComparison.Ordinal)
-                .Replace("\u200D", string.Empty, StringComparison.Ordinal)
-                .Replace("\uFEFF", string.Empty, StringComparison.Ordinal)
-                .Trim();
-        }
-
-        private static string ExtractPrimaryTitle(string fullTitle)
-        {
-            var parts = fullTitle.Split(" - ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (parts.Length < 2 || !IsBrowserShellName(parts[^1]))
-            {
-                return fullTitle;
-            }
-
-            var titlePartCount = parts.Length - 1;
-            if (titlePartCount > 1 && IsLikelyBrowserPartitionName(parts[^2]))
-            {
-                titlePartCount--;
-            }
-
-            return string.Join(" - ", parts.Take(titlePartCount)).Trim();
-        }
-
-        private static bool IsBrowserShellName(string value)
-        {
-            return value.Contains("Edge", StringComparison.OrdinalIgnoreCase)
-                || value.Contains("Chrome", StringComparison.OrdinalIgnoreCase)
-                || value.Contains("Firefox", StringComparison.OrdinalIgnoreCase)
-                || value.Contains("浏览器", StringComparison.OrdinalIgnoreCase);
-        }
-
-        private static bool IsLikelyBrowserPartitionName(string value)
-        {
-            var trimmed = value.Trim();
-            return trimmed.Length is > 0 and <= 16
-                && !trimmed.Contains(".", StringComparison.Ordinal)
-                && !trimmed.Contains("://", StringComparison.Ordinal)
-                && !trimmed.Contains("/", StringComparison.Ordinal)
-                && !trimmed.Contains("\\", StringComparison.Ordinal);
-        }
-    }
-
+    // 关键词规则命中结果：Subject 为归属分类，Rule 为用户配置的规则原文（连接符原样保留）。
     private sealed class Parser
     {
         private readonly string _text;

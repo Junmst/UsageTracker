@@ -22,5 +22,6 @@ public sealed record AgentStatusSnapshot(
     string? ActiveProcessName,
     string? ActiveWindowTitle,
     DateTime? ActiveStartTime,
-    DateTime? LastCapturedAt);
+    DateTime? LastCapturedAt,
+    long InputActivityVersion);
 
