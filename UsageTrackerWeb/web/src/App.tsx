@@ -3,11 +3,13 @@ import Sidebar from './components/Sidebar';
 import OrbitLoader from './components/OrbitLoader';
 import DatePickerPopover from './components/DatePickerPopover';
 import DistributionPage from './pages/DistributionPage';
+import AIAnalysisPage from './pages/AIAnalysisPage';
 import OverviewPage from './pages/OverviewPage';
 import SessionsPage from './pages/SessionsPage';
 import SettingsPage from './pages/SettingsPage';
 import SubjectManagementPage from './pages/SubjectManagementPage';
 import StatsPage from './pages/StatsPage';
+import TaskCenterPage from './pages/TaskCenterPage';
 import { api } from './lib/api';
 import type { RangeSummary, SettingsSnapshot, SubjectManagementSnapshot } from './lib/api';
 import { connectDataEvents, useDataChange } from './lib/events';
@@ -179,6 +181,8 @@ export default function App() {
         ))}
         {cachedPage('process', <StatsPage kind="process" date={date} theme={theme} />)}
         {cachedPage('subject', <StatsPage kind="subject" date={date} theme={theme} />)}
+        {cachedPage('ai', <AIAnalysisPage />)}
+        {cachedPage('tasks', <TaskCenterPage />)}
         {cachedPage('subjectManagement', (
           <SubjectManagementPage
             settings={subjectManagement}

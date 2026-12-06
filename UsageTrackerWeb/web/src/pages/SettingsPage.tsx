@@ -6,6 +6,8 @@ import type { ThemeController } from '../theme';
 import type { DistributionMergeMode } from '../components/TimeDistribution';
 import { HotkeyInput } from '../components/HotkeyInput';
 
+const TASK_NOTIFICATION_STORAGE = 'shiji.task-completion-notification';
+
 interface Props {
   theme: ThemeController;
   distributionMergeMode: DistributionMergeMode;
@@ -43,6 +45,10 @@ export default function SettingsPage({
   const [idleTimeoutInput, setIdleTimeoutInput] = useState<string>('1');
   const [idleTimeoutBusy, setIdleTimeoutBusy] = useState(false);
   const [idleTimeoutMessage, setIdleTimeoutMessage] = useState('');
+  const [taskNotificationEnabled, setTaskNotificationEnabled] = useState(
+    () => localStorage.getItem(TASK_NOTIFICATION_STORAGE) !== 'off'
+  );
+  const [taskNotificationMessage, setTaskNotificationMessage] = useState('');
   const [compactOpacity, setCompactOpacity] = useState(1);
   const compactInteractingRef = useRef(false);
   const compactSaveTimerRef = useRef<number | null>(null);
@@ -122,6 +128,14 @@ export default function SettingsPage({
     } finally {
       setIdleTimeoutBusy(false);
     }
+  };
+
+  const toggleTaskNotification = () => {
+    const next = !taskNotificationEnabled;
+    setTaskNotificationEnabled(next);
+    localStorage.setItem(TASK_NOTIFICATION_STORAGE, next ? 'on' : 'off');
+    window.dispatchEvent(new CustomEvent('shiji:task-notification-change'));
+    setTaskNotificationMessage(next ? '已开启：任务达到目标时长后显示桌面提示' : '已关闭：任务完成后仅保留页面内提示');
   };
 
   const refreshLauncherConfig = () =>
@@ -359,6 +373,24 @@ export default function SettingsPage({
           </div>
           {idleTimeoutMessage && <div className="toolbar-hint agent-message">{idleTimeoutMessage}</div>}
         </div>
+      </div>
+
+      <div className="panel task-notification-settings-panel">
+        <div className="panel-title">任务完成提示</div>
+        <div className="task-notification-settings-row">
+          <div className="task-notification-setting-copy">
+            <strong>任务达到目标时长后显示桌面提示</strong>
+            <span>任务进度只按有效使用时长计算；此处只控制完成后的提示方式。</span>
+          </div>
+          <button
+            className={`toolbar-button launcher-toggle${taskNotificationEnabled ? ' active' : ''}`}
+            onClick={toggleTaskNotification}
+            aria-pressed={taskNotificationEnabled}
+          >
+            {taskNotificationEnabled ? '已开启' : '已关闭'}
+          </button>
+        </div>
+        {taskNotificationMessage && <div className="toolbar-hint agent-message">{taskNotificationMessage}</div>}
       </div>
 
       <div className="panel appearance-panel">
