@@ -54,6 +54,7 @@ export function TrendChart({ data, theme }: { data: DailyPoint[]; theme: ThemeCo
         borderColor: colors.border,
         borderWidth: 1,
         padding: [9, 12],
+        extraCssText: 'background: var(--glass-popup-background) !important; backdrop-filter: var(--glass-popup-filter); -webkit-backdrop-filter: var(--glass-popup-filter); border-radius: 12px; box-shadow: var(--glass-popup-shadow);',
         textStyle: { color: colors.textPrimary, fontSize: 12 },
         axisPointer: {
           type: 'line',
@@ -134,12 +135,14 @@ export function TrendChart({ data, theme }: { data: DailyPoint[]; theme: ThemeCo
 
 export function RankingChart({
   data,
-  title,
   theme,
+  mode,
+  onModeChange,
 }: {
   data: BucketStat[];
-  title: string;
   theme: ThemeColors;
+  mode: 'process' | 'title';
+  onModeChange: (mode: 'process' | 'title') => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
@@ -171,6 +174,7 @@ export function RankingChart({
         borderColor: colors.border,
         borderWidth: 1,
         padding: [9, 12],
+        extraCssText: 'background: var(--glass-popup-background) !important; backdrop-filter: var(--glass-popup-filter); -webkit-backdrop-filter: var(--glass-popup-filter); border-radius: 12px; box-shadow: var(--glass-popup-shadow);',
         textStyle: { color: colors.textPrimary, fontSize: 12 },
         formatter: (params: unknown) => {
           const raw = Array.isArray(params) ? params[0] : params;
@@ -261,8 +265,20 @@ export function RankingChart({
 
   return (
     <div className="panel ranking-chart-panel">
-      <div className="panel-title">{title}</div>
-      <div className="chart-host ranking-chart-host" ref={hostRef} />
+      <div className="ranking-chart-heading">
+        <div className="panel-title">今日使用排行</div>
+        <div className={`ranking-chart-switch${mode === 'title' ? ' is-title' : ''}`} role="group" aria-label="排行方式">
+          <span className="ranking-chart-switch-indicator" aria-hidden="true" />
+          <button type="button" className={mode === 'process' ? 'active' : ''} aria-pressed={mode === 'process'} onClick={() => onModeChange('process')}>应用</button>
+          <button type="button" className={mode === 'title' ? 'active' : ''} aria-pressed={mode === 'title'} onClick={() => onModeChange('title')}>标题</button>
+        </div>
+      </div>
+      <div
+        className="chart-host ranking-chart-host"
+        ref={hostRef}
+        role="img"
+        aria-label={`${mode === 'process' ? '应用' : '标题'}排行：${data.map((item) => item.key).join('、')}`}
+      />
     </div>
   );
 }

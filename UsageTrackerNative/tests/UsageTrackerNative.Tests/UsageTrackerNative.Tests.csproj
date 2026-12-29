@@ -19,5 +19,7 @@
     <Compile Include="..\..\src\UsageTrackerNative\ClassificationModels.cs" Link="Shared\ClassificationModels.cs" />
     <Compile Include="..\..\src\UsageTrackerNative\SearchExpressionMatcher.cs" Link="Shared\SearchExpressionMatcher.cs" />
     <Compile Include="..\..\src\UsageTrackerNative\ClassificationResolver.cs" Link="Shared\ClassificationResolver.cs" />
+    <Compile Include="..\..\src\UsageTrackerNative\ForegroundVideoPlaybackDetector.cs" Link="Shared\ForegroundVideoPlaybackDetector.cs" />
+    <Compile Include="..\..\src\UsageTrackerNative\CoreAudioInterfaceIds.cs" Link="Shared\CoreAudioInterfaceIds.cs" />
   </ItemGroup>
 </Project>

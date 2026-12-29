@@ -25,6 +25,18 @@ internal static class GlobalMediaPlaybackMonitor
         ["vlc.exe"] = new[] { "vlc" },
         ["mpv.exe"] = new[] { "mpv" },
         ["BiliBili.exe"] = new[] { "bilibili" },
+        // 国内主流视频平台桌面客户端
+        ["iQIYI.exe"] = new[] { "iqiyi" },
+        ["YoukuDesktop.exe"] = new[] { "youku" },
+        ["MangoTV.exe"] = new[] { "mgtv" },
+        ["PPTV.exe"] = new[] { "pptv" },
+        // 本地播放器
+        ["KMPlayer.exe"] = new[] { "kmplayer" },
+        ["mpc-hc.exe"] = new[] { "mpchc" },
+        ["mpc-hc64.exe"] = new[] { "mpchc" },
+        ["mpc-be.exe"] = new[] { "mpcbe" },
+        ["mpc-be64.exe"] = new[] { "mpcbe" },
+        ["wmplayer.exe"] = new[] { "wmplayer" },
     };
 
     private static readonly TimeSpan CacheLifetime = TimeSpan.FromSeconds(1);
@@ -35,6 +47,8 @@ internal static class GlobalMediaPlaybackMonitor
     private static readonly object CacheGate = new();
     private static GlobalSystemMediaTransportControlsSessionManager? _manager;
     private static readonly object ManagerGate = new();
+    private static DateTime _managerLastFailedAt = DateTime.MinValue;
+    private static readonly TimeSpan ManagerRetryInterval = TimeSpan.FromSeconds(30);
 
     private static string? _cachedTitle;
 
@@ -143,6 +157,11 @@ internal static class GlobalMediaPlaybackMonitor
         lock (ManagerGate)
         {
             if (_manager is not null) return _manager;
+            // Throttle retries: do not hammer the SMTC subsystem on repeated failures.
+            if (DateTime.Now - _managerLastFailedAt < ManagerRetryInterval)
+            {
+                return null;
+            }
             try
             {
                 var request = GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask();
@@ -150,10 +169,15 @@ internal static class GlobalMediaPlaybackMonitor
                 {
                     _manager = request.Result;
                 }
+                else
+                {
+                    _managerLastFailedAt = DateTime.Now;
+                }
             }
             catch
             {
                 _manager = null;
+                _managerLastFailedAt = DateTime.Now;
             }
             return _manager;
         }

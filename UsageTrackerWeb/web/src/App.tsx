@@ -1,21 +1,22 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import Sidebar from './components/Sidebar';
-import OrbitLoader from './components/OrbitLoader';
+import { LoadingFallback } from './components/LoadingTransition';
 import DatePickerPopover from './components/DatePickerPopover';
 import DistributionPage from './pages/DistributionPage';
-import AIAnalysisPage from './pages/AIAnalysisPage';
 import OverviewPage from './pages/OverviewPage';
 import SessionsPage from './pages/SessionsPage';
 import SettingsPage from './pages/SettingsPage';
 import SubjectManagementPage from './pages/SubjectManagementPage';
 import StatsPage from './pages/StatsPage';
-import TaskCenterPage from './pages/TaskCenterPage';
 import { api } from './lib/api';
 import type { RangeSummary, SettingsSnapshot, SubjectManagementSnapshot } from './lib/api';
 import { connectDataEvents, useDataChange } from './lib/events';
 import { formatDateKey, formatDateLabel, getTimeDistributionDate, parseDateKey } from './lib/format';
 import { useTheme } from './theme';
 import type { DistributionMergeMode } from './components/TimeDistribution';
+
+const AIAnalysisPage = lazy(() => import('./pages/AIAnalysisPage'));
+const TaskCenterPage = lazy(() => import('./pages/TaskCenterPage'));
 
 export default function App() {
   const [page, setPage] = useState('overview');
@@ -25,8 +26,6 @@ export default function App() {
   const [subjectManagement, setSubjectManagement] = useState<SubjectManagementSnapshot | null>(null);
   const [overviewRange, setOverviewRange] = useState<RangeSummary | null>(null);
   const [overviewRefreshToken, setOverviewRefreshToken] = useState(0);
-  const [fogAnimation, setFogAnimation] = useState(() => localStorage.getItem('shiji.fog-animation') !== 'off');
-  const [orbitAnimation, setOrbitAnimation] = useState(() => localStorage.getItem('shiji.orbit-animation') !== 'off');
   const [distributionMergeMode, setDistributionMergeMode] = useState<DistributionMergeMode>(() =>
     (localStorage.getItem('shiji-distribution-merge-mode') as DistributionMergeMode | null) ?? 'process'
   );
@@ -66,14 +65,6 @@ export default function App() {
   }, true, ['settings']);
 
   useEffect(() => {
-    document.body.classList.toggle('fog-animation-off', !fogAnimation);
-    document.body.classList.toggle('orbit-animation-off', !orbitAnimation);
-    return () => {
-      document.body.classList.remove('fog-animation-off', 'orbit-animation-off');
-    };
-  }, [fogAnimation, orbitAnimation]);
-
-  useEffect(() => {
     const closeTransientPopovers = () => {
       window.dispatchEvent(new CustomEvent('shiji:close-popovers'));
     };
@@ -111,6 +102,7 @@ export default function App() {
       return next;
     });
   };
+
   const cachedPage = (key: string, content: ReactNode) => {
     if (!mountedPages.has(key)) return null;
     return (
@@ -124,8 +116,7 @@ export default function App() {
   };
 
   return (
-    <div className={`app-root${fogAnimation ? '' : ' fog-animation-off'}${orbitAnimation ? '' : ' orbit-animation-off'}`}>
-      <div className="ambient-orbit-layer" aria-hidden="true"><OrbitLoader /></div>
+    <div className="app-root">
       <div className="shell">
         <Sidebar active={page} onSelect={selectPage} />
         <main className={`content${page === 'distribution' ? ' content-fixed' : ''}`}>
@@ -181,8 +172,16 @@ export default function App() {
         ))}
         {cachedPage('process', <StatsPage kind="process" date={date} theme={theme} />)}
         {cachedPage('subject', <StatsPage kind="subject" date={date} theme={theme} />)}
-        {cachedPage('ai', <AIAnalysisPage />)}
-        {cachedPage('tasks', <TaskCenterPage />)}
+        {cachedPage('ai', (
+          <Suspense fallback={<LoadingFallback className="ai-analysis-loading-transition" />}>
+            <AIAnalysisPage />
+          </Suspense>
+        ))}
+        {cachedPage('tasks', (
+          <Suspense fallback={<LoadingFallback className="task-management-loading-transition" />}>
+            <TaskCenterPage subjects={settings?.subjectDefinitions ?? []} />
+          </Suspense>
+        ))}
         {cachedPage('subjectManagement', (
           <SubjectManagementPage
             settings={subjectManagement}
@@ -201,16 +200,6 @@ export default function App() {
             onDistributionMergeModeChange={(value) => {
               setDistributionMergeMode(value);
               localStorage.setItem('shiji-distribution-merge-mode', value);
-            }}
-            fogAnimation={fogAnimation}
-            orbitAnimation={orbitAnimation}
-            onFogAnimationChange={(value) => {
-              setFogAnimation(value);
-              localStorage.setItem('shiji.fog-animation', value ? 'on' : 'off');
-            }}
-            onOrbitAnimationChange={(value) => {
-              setOrbitAnimation(value);
-              localStorage.setItem('shiji.orbit-animation', value ? 'on' : 'off');
             }}
           />
         ))}

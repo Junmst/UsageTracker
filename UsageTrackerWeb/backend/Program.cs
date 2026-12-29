@@ -112,10 +112,35 @@ static bool IsLocalWebRequest(HttpRequest request, int expectedPort)
 }
 
 // 重查询缓存：桌面版每秒写入，短时间内的重复统计没必要每次全表扫描
+// 注意：过期条目必须即时清理，且容量有上限——range-summary 等 key 是
+// 日期区间组合，用户浏览不同区间会无限产生新 key，不清理会长期泄漏。
+const int MaxCacheEntries = 256;
 var cache = new Dictionary<string, (DateTime Expiry, object Payload)>();
 var cacheLock = new object();
 var browserPresenceLock = new object();
 var lastBrowserPresence = DateTime.MinValue;
+
+// 缓存维护（必须在锁内调用）：移除过期条目，超量时按过期时间淘汰
+void PruneCacheLocked()
+{
+    if (cache.Count == 0) return;
+    var now = DateTime.Now;
+    var expired = cache.Where(kv => kv.Value.Expiry <= now).Select(kv => kv.Key).ToList();
+    foreach (var key in expired)
+    {
+        cache.Remove(key);
+    }
+    if (cache.Count > MaxCacheEntries)
+    {
+        var overflow = cache.Count - MaxCacheEntries;
+        var evict = cache.OrderBy(kv => kv.Value.Expiry).Take(overflow).Select(kv => kv.Key).ToList();
+        foreach (var key in evict)
+        {
+            cache.Remove(key);
+        }
+    }
+}
+
 object? GetCached(string key, TimeSpan ttl, Func<object> factory)
 {
     lock (cacheLock)
@@ -124,11 +149,16 @@ object? GetCached(string key, TimeSpan ttl, Func<object> factory)
         {
             return entry.Payload;
         }
-
-        var payload = factory();
-        cache[key] = (DateTime.Now.Add(ttl), payload);
-        return payload;
     }
+
+    // factory 在锁外执行：避免缓存 miss 期间的全表扫描阻塞其他请求
+    var payload = factory();
+    lock (cacheLock)
+    {
+        cache[key] = (DateTime.Now.Add(ttl), payload);
+        PruneCacheLocked();
+    }
+    return payload;
 }
 
 async Task<object?> GetCachedAsync(string key, TimeSpan ttl, Func<Task<object>> factory)
@@ -145,6 +175,7 @@ async Task<object?> GetCachedAsync(string key, TimeSpan ttl, Func<Task<object>> 
     lock (cacheLock)
     {
         cache[key] = (DateTime.Now.Add(ttl), payload);
+        PruneCacheLocked();
     }
     return payload;
 }
@@ -172,17 +203,42 @@ app.MapGet("/api/overview", (string? date, string? subject) =>
     var filter = CreateSubjectFilter(subject, settingsReader);
     var payload = GetCached($"overview:{target:yyyy-MM-dd}:{subject ?? string.Empty}", TimeSpan.FromSeconds(20), () =>
     {
-        var dayStart = UsageTimeRange.GetDayStart(target);
         var dayEnd = UsageTimeRange.GetDayEnd(target);
-        var today = store.GetSecondsInRange(dayStart, dayEnd, filter);
-        var weekStart = StartOfWeek(target);
-        var week = store.GetSecondsInRange(UsageTimeRange.GetDayStart(weekStart), dayEnd, filter);
-        var monthStart = new DateTime(target.Year, target.Month, 1);
-        var month = store.GetSecondsInRange(UsageTimeRange.GetDayStart(monthStart), dayEnd, filter);
         var earliest = store.GetEarliestDate();
+        long sessionCount = store.GetSessionCount();
+
+        if (filter is null && earliest is not null)
+        {
+            // 无 filter 路径：用纯 SQL 聚合，避免全表拉+应用层计算
+            var weekStart = StartOfWeek(target);
+            var weekStartDay = UsageTimeRange.GetDayStart(weekStart);
+            var monthStart = new DateTime(target.Year, target.Month, 1);
+            var monthStartDay = UsageTimeRange.GetDayStart(monthStart);
+            var summary = store.GetOverviewSummary(target, earliest.Value, weekStartDay, monthStartDay);
+            return new OverviewDto
+            {
+                Date = target.ToString("yyyy-MM-dd"),
+                TodaySeconds = summary.TodaySeconds,
+                WeekSeconds = summary.WeekSeconds,
+                MonthSeconds = summary.MonthSeconds,
+                TotalSeconds = summary.TotalSeconds,
+                TrackedDays = summary.TrackedDays,
+                SessionCount = sessionCount,
+                EarliestDate = earliest.Value.ToString("yyyy-MM-dd"),
+                Active = null,  // 由缓存后路径实时更新
+                DatabaseSizeMb = Math.Round(store.DatabaseSizeMb, 2)
+            };
+        }
+
+        // 有 filter 路径：仍需应用层过滤，但合并多次扫描为单次
+        var dayStart = UsageTimeRange.GetDayStart(target);
+        var today = store.GetSecondsInRange(dayStart, dayEnd, filter);
+        var weekStart2 = StartOfWeek(target);
+        var week = store.GetSecondsInRange(UsageTimeRange.GetDayStart(weekStart2), dayEnd, filter);
+        var monthStart2 = new DateTime(target.Year, target.Month, 1);
+        var month = store.GetSecondsInRange(UsageTimeRange.GetDayStart(monthStart2), dayEnd, filter);
         double total = 0;
         var trackedDays = 0;
-        long sessionCount = store.GetSessionCount();
         if (earliest is not null)
         {
             var series = store.GetDailySeries(earliest.Value, target, filter);
@@ -194,8 +250,6 @@ app.MapGet("/api/overview", (string? date, string? subject) =>
                     UsageTimeRange.GetDayStart(earliest.Value), dayEnd, filter).Count;
             }
         }
-        var active = store.GetActiveSession();
-        if (filter is not null && active is not null && !filter(active)) active = null;
         return new OverviewDto
         {
             Date = target.ToString("yyyy-MM-dd"),
@@ -206,7 +260,7 @@ app.MapGet("/api/overview", (string? date, string? subject) =>
             TrackedDays = trackedDays,
             SessionCount = sessionCount,
             EarliestDate = earliest?.ToString("yyyy-MM-dd"),
-            Active = active,
+            Active = null,  // 由缓存后路径实时更新
             DatabaseSizeMb = Math.Round(store.DatabaseSizeMb, 2)
         };
     });
@@ -291,7 +345,7 @@ app.MapGet("/api/distribution", (string? from, string? to) =>
         startDate = endDate.AddDays(-120);
     }
 
-    var sessions = store.GetSessionsIntersecting(
+    var sessions = store.GetDistributionSessions(
         UsageTimeRange.GetDayStart(startDate),
         UsageTimeRange.GetDayEnd(endDate));
 

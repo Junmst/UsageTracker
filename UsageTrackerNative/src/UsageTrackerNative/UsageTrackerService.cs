@@ -70,6 +70,7 @@ public sealed class UsageTrackerService : IDisposable
     private readonly string _settingsFilePath;
     private readonly UsageTrackerRepository _repository;
     private readonly List<UsageSessionRecord> _history = new();
+    private const int MaxHistoryLength = 2000;  // _history 最大长度，超长时丢弃最旧记录
     private readonly object _historyLock = new();
     private readonly ConcurrentDictionary<string, UsageSessionRecord> _sessionById = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, UsageSessionRecord> _dirtyRecords = new(StringComparer.OrdinalIgnoreCase);
@@ -97,7 +98,7 @@ public sealed class UsageTrackerService : IDisposable
     private readonly ManualResetEventSlim _saveIdleEvent = new(true);
     // SQLite incremental save tracking
     private readonly HashSet<string> _dirtyRecordIds = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<string> _deletedRecordIds = new();
+    private readonly HashSet<string> _deletedRecordIds = new();
     private bool _fullSyncNeeded;
     private bool _activeSessionDirty;
     private bool _settingsDirty;
@@ -3918,6 +3919,16 @@ public sealed class UsageTrackerService : IDisposable
             _dirtyRecords[record.Id] = record;
         }
     }
+    private void TrimHistory()
+    {
+        lock (_saveLock)
+        {
+            while (_history.Count > MaxHistoryLength)
+            {
+                _history.RemoveAt(0);
+            }
+        }
+    }
     private void MarkActiveSessionDirty()
     {
         lock (_saveLock)
@@ -3946,6 +3957,7 @@ public sealed class UsageTrackerService : IDisposable
             _saveIdleEvent.Reset();
         }
         _ = Task.Run(ProcessSaveQueue);
+        TrimHistory();
     }
     private IncrementalSaveRequest BuildSaveRequest()
     {
@@ -3972,7 +3984,8 @@ public sealed class UsageTrackerService : IDisposable
             var request = new IncrementalSaveRequest
             {
                 DirtyRecords = dirtyRecords,
-                DeletedIds = _deletedRecordIds.ToList(),
+                DeletedIds = _deletedRecordIds.ToHashSet(),
+                DirtyRecordIds = _dirtyRecordIds.ToList(),
                 ActiveRecord = _activeSessionDirty ? _activeRecord?.Clone() : null,
                 UpdateActiveSession = _activeSessionDirty,
                 Settings = _settingsDirty ? CreateSettingsSnapshot() : null,
@@ -4017,14 +4030,27 @@ public sealed class UsageTrackerService : IDisposable
         try
         {
             WriteIncrementalToDatabase(request);
-            // 保存成功，清空脏标记
+            // 保存成功，只清除本批次已写入的记录（差集清除，避免丢失写库期间新产生的记录）
             lock (_saveLock)
             {
-                _dirtyRecordIds.Clear();
-                _deletedRecordIds.Clear();
-                _dirtyRecords.Clear();
-                _activeSessionDirty = false;
-                _settingsDirty = false;
+                // 只移除本批次已写入的记录 ID
+                _dirtyRecordIds.ExceptWith(request.DirtyRecordIds);
+                // 只移除本批次已删除的记录 ID
+                _deletedRecordIds.ExceptWith(request.DeletedIds);
+                // 只移除本批次已写入的记录（字典）
+                foreach (var id in request.DirtyRecordIds)
+                {
+                    _dirtyRecords.Remove(id);
+                }
+                // 只在请求要求更新时才清除标志
+                if (request.UpdateActiveSession)
+                {
+                    _activeSessionDirty = false;
+                }
+                if (request.Settings is not null)
+                {
+                    _settingsDirty = false;
+                }
                 _fullSyncNeeded = false;
             }
         }

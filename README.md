@@ -7,7 +7,7 @@
 [![Release](https://img.shields.io/github/v/release/Junmst/UsageTracker)](https://github.com/Junmst/UsageTracker/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-blue)](https://github.com/Junmst/UsageTracker/releases/latest)
 [![Runtime](https://img.shields.io/badge/.NET-8%20self--contained-8A2BE2)](https://github.com/Junmst/UsageTracker/releases/latest)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green)](#-许可证)
+[![License: 非商用](https://img.shields.io/badge/license-Non--Commercial-orange)](#-许可证)
 
 ### [⬇️ 点击下载最新版（解压即用）](https://github.com/Junmst/UsageTracker/releases/download/v4.1.0/UT-v4.1.0-win-x64.zip)
 
@@ -111,4 +111,4 @@ dotnet test -c Release
 
 ## 📄 许可证
 
-本项目使用 [MIT License](UsageTrackerNative/LICENSE)。
+版权所有 © 2026 白泽 <jun396@qq.com>。本项目仅供个人学习、研究、非商用使用，允许复制、修改、分发，但禁止用于任何盈利、付费、商业服务场景；如需商用，请联系作者获取书面授权。详见 [LICENSE](LICENSE)。

@@ -52,6 +52,27 @@ public static class ClassificationResolver
         IReadOnlyDictionary<string, List<ManualSubjectScope>>? manualScopes,
         DateTime at,
         string? storedSubject = null)
+        => ResolveDetailedAt(
+            processName,
+            windowTitle,
+            definitions,
+            keywordRules,
+            manualScopes,
+            at,
+            storedSubject,
+            null);
+
+    // 关键词匹配只取决于进程名、窗口标题和当前规则，可在一次批量解析内复用；
+    // 手动分类仍按 at 查询时间线，不能进入该缓存，否则会破坏历史快照语义。
+    public static SubjectResolution ResolveDetailedAt(
+        string processName,
+        string windowTitle,
+        IEnumerable<SubjectDefinition> definitions,
+        IReadOnlyDictionary<string, List<string>> keywordRules,
+        IReadOnlyDictionary<string, List<ManualSubjectScope>>? manualScopes,
+        DateTime at,
+        string? storedSubject,
+        IDictionary<string, SubjectResolution>? keywordResolutionCache)
     {
         var key = BuildKey(processName, windowTitle);
         if (manualScopes is not null
@@ -64,13 +85,29 @@ public static class ClassificationResolver
             return new SubjectResolution(NormalizeSubject(manualAssignment), SubjectResolutionSource.Manual, null);
         }
 
-        var hit = SearchExpressionMatcher.ResolveKeywordRule(definitions, keywordRules, processName, windowTitle);
-        if (hit is not null && !string.IsNullOrWhiteSpace(hit.Subject))
+        if (keywordResolutionCache is not null
+            && keywordResolutionCache.TryGetValue(key, out var cached))
         {
-            return new SubjectResolution(NormalizeSubject(hit.Subject), SubjectResolutionSource.Keyword, hit.Rule);
+            return cached;
         }
 
-        return new SubjectResolution(null, SubjectResolutionSource.None, null);
+        var hit = SearchExpressionMatcher.ResolveKeywordRule(definitions, keywordRules, processName, windowTitle);
+        SubjectResolution resolution;
+        if (hit is not null && !string.IsNullOrWhiteSpace(hit.Subject))
+        {
+            resolution = new SubjectResolution(NormalizeSubject(hit.Subject), SubjectResolutionSource.Keyword, hit.Rule);
+        }
+        else
+        {
+            resolution = new SubjectResolution(null, SubjectResolutionSource.None, null);
+        }
+
+        if (keywordResolutionCache is not null)
+        {
+            keywordResolutionCache[key] = resolution;
+        }
+
+        return resolution;
     }
 
     // 返回某时刻生效的手动分类；null 返回值区分两种情况：hasAssignment=false 表示该时刻无手动节点，

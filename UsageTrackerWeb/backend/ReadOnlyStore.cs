@@ -87,6 +87,7 @@ public sealed class ReadOnlyStore
         var definitions = ConvertDefinitions(settings.SubjectDefinitions);
         var rules = settings.SubjectKeywordRules ?? new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         var scopes = BuildManualScopes(settings.ManualSubjectScopes, settings.ManualSubjects);
+        var keywordResolutionCache = new Dictionary<string, SubjectResolution>(StringComparer.Ordinal);
         foreach (var session in sessions)
         {
             // 按每条记录自身的开始时间解析：当日模式的分类修改不追溯影响更早的历史记录。
@@ -97,7 +98,8 @@ public sealed class ReadOnlyStore
                 rules,
                 scopes,
                 session.StartTime,
-                session.ManualSubject);
+                session.ManualSubject,
+                keywordResolutionCache);
             session.ManualSubject = resolution.Subject;
             session.SubjectSource = resolution.Source;
             session.MatchedKeywordRule = resolution.MatchedRule;
@@ -161,7 +163,7 @@ public sealed class ReadOnlyStore
             }).ToList()
         }).ToList();
 
-    private List<SessionDto> ReadSessions(SqliteDataReader reader)
+    private static List<SessionDto> ReadSessions(SqliteDataReader reader, bool includeParallelActivities = true)
     {
         var list = new List<SessionDto>();
         while (reader.Read())
@@ -177,7 +179,9 @@ public sealed class ReadOnlyStore
                 StartTime = start,
                 EndTime = end,
                 ManualSubject = ClassificationResolver.NormalizeSubject(reader.IsDBNull(5) ? null : reader.GetString(5)),
-                ParallelActivities = ParseParallelActivities(reader, 6),
+                ParallelActivities = includeParallelActivities
+                    ? ParseParallelActivities(reader, 6)
+                    : new List<ParallelActivityDto>(),
                 DurationSeconds = effectiveEnd > start ? (effectiveEnd - start).TotalSeconds : 0
             });
         }
@@ -188,6 +192,21 @@ public sealed class ReadOnlyStore
     /// <summary>与 [start, end) 相交的未删除会话，SQL 语义与桌面版一致。</summary>
     public List<SessionDto> GetSessionsIntersecting(DateTime start, DateTime end, Func<SessionDto, bool>? filter = null)
     {
+        var sessions = QuerySessionsIntersecting(start, end, includeParallelActivities: true);
+        return filter is null ? sessions : sessions.Where(filter).ToList();
+    }
+
+    /// <summary>
+    /// 时长分布图只使用基础字段，跳过未使用的并行活动 JSON 解析，降低全区间读取开销。
+    /// </summary>
+    public List<SessionDto> GetDistributionSessions(DateTime start, DateTime end)
+        => QuerySessionsIntersecting(start, end, includeParallelActivities: false);
+
+    private List<SessionDto> QuerySessionsIntersecting(
+        DateTime start,
+        DateTime end,
+        bool includeParallelActivities)
+    {
         if (!DatabaseExists)
         {
             return new List<SessionDto>();
@@ -195,22 +214,29 @@ public sealed class ReadOnlyStore
 
         using var connection = Open();
         using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT Id, ProcessName, WindowTitle, StartTime, EndTime, ManualSubject, ParallelActivitiesJson
-            FROM UsageSessions
-            WHERE IsDeleted = 0
-             
-              AND StartTime < $end
-              AND COALESCE(EndTime, $now) > $start
-            ORDER BY StartTime ASC
-            """;
+        command.CommandText = includeParallelActivities
+            ? """
+                SELECT Id, ProcessName, WindowTitle, StartTime, EndTime, ManualSubject, ParallelActivitiesJson
+                FROM UsageSessions
+                WHERE IsDeleted = 0
+                  AND StartTime < $end
+                  AND COALESCE(EndTime, $now) > $start
+                ORDER BY StartTime ASC
+                """
+            : """
+                SELECT Id, ProcessName, WindowTitle, StartTime, EndTime, ManualSubject
+                FROM UsageSessions
+                WHERE IsDeleted = 0
+                  AND StartTime < $end
+                  AND COALESCE(EndTime, $now) > $start
+                ORDER BY StartTime ASC
+                """;
         command.Parameters.AddWithValue("$start", Iso(start));
         command.Parameters.AddWithValue("$end", Iso(end));
         command.Parameters.AddWithValue("$now", Iso(DateTime.Now));
         using var reader = command.ExecuteReader();
-        var sessions = ReadSessions(reader);
-        sessions = ResolveSubjects(sessions);
-        return filter is null ? sessions : sessions.Where(filter).ToList();
+        var sessions = ReadSessions(reader, includeParallelActivities);
+        return ResolveSubjects(sessions);
     }
 
     private static double SumSeconds(IEnumerable<SessionDto> sessions, DateTime start, DateTime end)
@@ -681,8 +707,89 @@ public sealed class ReadOnlyStore
         command.CommandText = "SELECT COUNT(*) FROM UsageSessions WHERE IsDeleted = 0";
         return Convert.ToInt64(command.ExecuteScalar());
     }
-}
 
+    /// <summary>
+    /// 获取 Overview 聚合数据。无 filter 时用纯 SQL 聚合避免拉全表。
+    /// </summary>
+    public OverviewSummaryData GetOverviewSummary(DateTime target, DateTime earliestDate,
+        DateTime weekStartDay, DateTime monthStartDay)
+    {
+        if (!DatabaseExists)
+        {
+            return new OverviewSummaryData();
+        }
+
+        var dayStart = UsageTimeRange.GetDayStart(target);
+        var dayEnd = UsageTimeRange.GetDayEnd(target);
+
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT
+                COALESCE(SUM(
+                    MAX(0.0,
+                        MIN(julianday(COALESCE(EndTime, $now)), julianday($dayEnd)) - MAX(julianday(StartTime), julianday($dayStart))
+                    ) * 86400.0
+                ), 0.0) AS TodaySeconds,
+                COALESCE(SUM(
+                    MAX(0.0,
+                        MIN(julianday(COALESCE(EndTime, $now)), julianday($dayEnd)) - MAX(julianday(StartTime), julianday($weekStartDay))
+                    ) * 86400.0
+                ), 0.0) AS WeekSeconds,
+                COALESCE(SUM(
+                    MAX(0.0,
+                        MIN(julianday(COALESCE(EndTime, $now)), julianday($dayEnd)) - MAX(julianday(StartTime), julianday($monthStartDay))
+                    ) * 86400.0
+                ), 0.0) AS MonthSeconds
+            FROM UsageSessions
+            WHERE IsDeleted = 0
+              AND StartTime < $dayEnd
+              AND COALESCE(EndTime, $now) > $dayStart;
+
+            SELECT COALESCE(SUM(
+                MAX(0.0,
+                    MIN(julianday(COALESCE(EndTime, $now)), julianday($dayEnd)) - MAX(julianday(StartTime), julianday($earliestDay))
+                ) * 86400.0
+            ), 0.0)
+            FROM UsageSessions
+            WHERE IsDeleted = 0
+              AND StartTime < $dayEnd
+              AND COALESCE(EndTime, $now) > $earliestDay;
+
+            SELECT COUNT(DISTINCT DATE(StartTime))
+            FROM UsageSessions
+            WHERE IsDeleted = 0
+              AND StartTime >= $earliestDay
+              AND StartTime < $dayEnd
+              AND COALESCE(EndTime, $now) > $earliestDay;
+        """;
+        command.Parameters.AddWithValue("$dayStart", Iso(dayStart));
+        command.Parameters.AddWithValue("$dayEnd", Iso(dayEnd));
+        command.Parameters.AddWithValue("$now", Iso(DateTime.Now));
+        command.Parameters.AddWithValue("$weekStartDay", Iso(weekStartDay));
+        command.Parameters.AddWithValue("$monthStartDay", Iso(monthStartDay));
+        command.Parameters.AddWithValue("$earliestDay", Iso(UsageTimeRange.GetDayStart(earliestDate)));
+
+        using var reader = command.ExecuteReader();
+        double today = 0, week = 0, month = 0, total = 0;
+        int trackedDays = 0;
+        if (reader.Read()) { today = reader.GetDouble(0); week = reader.GetDouble(1); month = reader.GetDouble(2); }
+        reader.NextResult();
+        if (reader.Read()) total = reader.GetDouble(0);
+        reader.NextResult();
+        if (reader.Read() && !reader.IsDBNull(0)) trackedDays = reader.GetInt32(0);
+
+        return new OverviewSummaryData
+        {
+            TodaySeconds = today,
+            WeekSeconds = week,
+            MonthSeconds = month,
+            TotalSeconds = total,
+            TrackedDays = trackedDays
+        };
+    }
+
+}
 /// <summary>区间统计结果（单次查询返回，避免 4 次全表扫描）。</summary>
 public sealed record RangeSummaryData
 {
@@ -692,4 +799,14 @@ public sealed record RangeSummaryData
     public int ProcessCount { get; init; }
     public List<DailyPointDto> Daily { get; init; } = [];
     public List<BucketStatDto> Ranking { get; init; } = [];
+}
+
+/// <summary>Overview 所需聚合数据（纯 SQL 聚合结果）。</summary>
+public sealed record OverviewSummaryData
+{
+    public double TodaySeconds { get; init; }
+    public double WeekSeconds { get; init; }
+    public double MonthSeconds { get; init; }
+    public double TotalSeconds { get; init; }
+    public int TrackedDays { get; init; }
 }

@@ -114,7 +114,6 @@ export default function StatsPage({ kind, date, theme }: Props) {
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
     const task = kind === 'process' ? api.ranking(date, 'process', 80) : api.subjectTree(date);
     Promise.resolve(task)
       .then((result) => {
@@ -129,7 +128,9 @@ export default function StatsPage({ kind, date, theme }: Props) {
         }
         setLoading(false);
       })
-      .catch(() => setLoading(false));
+      .catch(() => {
+        if (!cancelled) setLoading(false);
+      });
     return () => {
       cancelled = true;
     };

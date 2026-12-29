@@ -18,11 +18,11 @@ public sealed class UsageTrackerRepository
     private readonly string _backupDirectory;
     private readonly object _diskWriteLock = new();
     private DateTime _lastBackupTime = DateTime.MinValue;
-    private static readonly TimeSpan BackupInterval = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan BackupInterval = TimeSpan.FromMinutes(60);
     // 备份保留上限：数据库备份总量 + 目录文件数双重限制（历史上无上限堆积到 5GB+）
-    private const long MaxDatabaseBackupTotalBytes = 1500L * 1024 * 1024;
-    private const int MaxBackupFileCount = 500;
-    private const int KeepSettingsBackupCount = 200;
+    private const long MaxDatabaseBackupTotalBytes = 300L * 1024 * 1024;  // 保留最近约 6 份 (300MB)
+    private const int MaxBackupFileCount = 30;
+    private const int KeepSettingsBackupCount = 10;
 
     public static UsageTrackerRepository Create(string dataDirectory, string settingsFilePath)
     {
@@ -967,7 +967,7 @@ public sealed class UsageTrackerRepository
         using (var stream = File.Create(tempPath))
         {
             System.Text.Json.JsonSerializer.Serialize(stream, settings, UsageTrackerJsonContext.Default.UsageTrackerSettings);
-            stream.Flush();
+            stream.Flush(true);  // fsync 确保写盘
         }
 
         File.Move(tempPath, filePath, overwrite: true);
@@ -1003,7 +1003,8 @@ public sealed class UsageTrackerRepository
 public sealed class IncrementalSaveRequest
 {
     public List<UsageSessionRecord> DirtyRecords { get; set; } = [];
-    public List<string> DeletedIds { get; set; } = [];
+    public HashSet<string> DeletedIds { get; set; } = new();
+    public List<string> DirtyRecordIds { get; set; } = [];
     public UsageSessionRecord? ActiveRecord { get; set; }
     public bool UpdateActiveSession { get; set; }
     public UsageTrackerSettings? Settings { get; set; }

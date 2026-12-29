@@ -311,6 +311,49 @@ public sealed class ClassificationAndTimeTests
     }
 
     [Fact]
+    public void KeywordResolutionCacheNeverOverridesManualTimeline()
+    {
+        var definitions = new List<SubjectDefinition> { new() { Name = "通用" }, new() { Name = "专项" } };
+        var rules = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["专项"] = ["计算机"],
+        };
+        var key = ClassificationResolver.BuildKey("msedge.exe", "计算机专项知识");
+        var effective = new DateTime(2026, 10, 4, 4, 0, 0);
+        var scopes = new Dictionary<string, List<ManualSubjectScope>>
+        {
+            [key] =
+            [
+                new ManualSubjectScope(DateTime.MinValue, "通用"),
+                new ManualSubjectScope(effective, null),
+            ],
+        };
+        var keywordCache = new Dictionary<string, SubjectResolution>(StringComparer.Ordinal);
+
+        var manualBefore = ClassificationResolver.ResolveDetailedAt(
+            "msedge.exe", "计算机专项知识", definitions, rules, scopes,
+            effective.AddMinutes(-1), "旧分类", keywordCache);
+        var keywordAfter = ClassificationResolver.ResolveDetailedAt(
+            "msedge.exe", "计算机专项知识", definitions, rules, scopes,
+            effective, "旧分类", keywordCache);
+        var manualAgain = ClassificationResolver.ResolveDetailedAt(
+            "msedge.exe", "计算机专项知识", definitions, rules, scopes,
+            effective.AddDays(-1), "旧分类", keywordCache);
+        var keywordAgain = ClassificationResolver.ResolveDetailedAt(
+            "msedge.exe", "计算机专项知识", definitions, rules, scopes,
+            effective.AddDays(1), "旧分类", keywordCache);
+
+        Assert.Equal("通用", manualBefore.Subject);
+        Assert.Equal(SubjectResolutionSource.Manual, manualBefore.Source);
+        Assert.Equal("专项", keywordAfter.Subject);
+        Assert.Equal(SubjectResolutionSource.Keyword, keywordAfter.Source);
+        Assert.Equal("通用", manualAgain.Subject);
+        Assert.Equal(SubjectResolutionSource.Manual, manualAgain.Source);
+        Assert.Equal("专项", keywordAgain.Subject);
+        Assert.Equal(SubjectResolutionSource.Keyword, keywordAgain.Source);
+    }
+
+    [Fact]
     public void GlobalManualScopeAppliesAcrossAllTime()
     {
         var definitions = new List<SubjectDefinition> { new() { Name = "专项" } };

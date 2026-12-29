@@ -295,3 +295,27 @@ export const api = {
     send<TransferPreview | { importedCount: number; settingsChangedCount: number }>('/api/transfer/import', 'POST', { path, dataMode, conflictStrategy, settingsMode }),
   transferDownloadUrl: (path: string) => `/api/transfer/download?path=${encodeURIComponent(path)}`,
 };
+
+export async function searchAllSessions(
+  query: string,
+  options?: Parameters<typeof api.search>[4],
+  firstPage?: SearchResult,
+): Promise<SearchResult> {
+  const pageSize = 200;
+  const first = firstPage ?? await api.search(query, 0, pageSize, true, options);
+  const items = [...first.items];
+  let skip = first.items.length;
+
+  while (skip < first.totalCount) {
+    const requests = [];
+    for (let index = 0; index < 4 && skip < first.totalCount; index += 1) {
+      const take = Math.min(pageSize, first.totalCount - skip);
+      requests.push(api.search(query, skip, take, true, options));
+      skip += take;
+    }
+    const pages = await Promise.all(requests);
+    for (const page of pages) items.push(...page.items);
+  }
+
+  return { items, totalCount: first.totalCount };
+}

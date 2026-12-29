@@ -7,32 +7,58 @@ import type { DistributionMergeMode } from '../components/TimeDistribution';
 import { HotkeyInput } from '../components/HotkeyInput';
 
 const TASK_NOTIFICATION_STORAGE = 'shiji.task-completion-notification';
+const ACCENT_PICKER_STORAGE = 'shiji.accent-picker-coordinates';
+
+function getAccentPickerCoordinates(accent: string) {
+  const current = hexToHsl(accent);
+  if (current.saturation > 0.001) {
+    if (current.hue < 0.5) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(ACCENT_PICKER_STORAGE) ?? 'null') as { hue?: number } | null;
+        if (saved && Number.isFinite(saved.hue) && saved.hue! > 359.5 && saved.hue! <= 360) {
+          current.hue = saved.hue!;
+        }
+      } catch { /* Ignore invalid picker coordinates. */ }
+    }
+    return current;
+  }
+
+  try {
+    const saved = JSON.parse(localStorage.getItem(ACCENT_PICKER_STORAGE) ?? 'null') as { hue?: number; saturation?: number } | null;
+    if (saved && Number.isFinite(saved.hue) && Number.isFinite(saved.saturation)) {
+      current.hue = Math.max(0, Math.min(360, saved.hue!));
+      current.saturation = Math.max(0, Math.min(1, saved.saturation!));
+    } else {
+      current.saturation = 1;
+    }
+  } catch {
+    current.saturation = 1;
+  }
+  return current;
+}
+
+function saveAccentPickerCoordinates(hue: number, saturation: number) {
+  localStorage.setItem(ACCENT_PICKER_STORAGE, JSON.stringify({ hue, saturation }));
+}
 
 interface Props {
   theme: ThemeController;
   distributionMergeMode: DistributionMergeMode;
   onDistributionMergeModeChange: (value: DistributionMergeMode) => void;
-  fogAnimation: boolean;
-  orbitAnimation: boolean;
-  onFogAnimationChange: (value: boolean) => void;
-  onOrbitAnimationChange: (value: boolean) => void;
 }
 
 export default function SettingsPage({
   theme,
   distributionMergeMode,
   onDistributionMergeModeChange,
-  fogAnimation,
-  orbitAnimation,
-  onFogAnimationChange,
-  onOrbitAnimationChange,
 }: Props) {
   const [meta, setMeta] = useState<Meta | null>(null);
   const [mode, setMode] = useState<'dark' | 'light' | 'system'>(theme.mode);
-  const [hue, setHue] = useState(210);
-  const [brightness, setBrightness] = useState(0.5);
-  const [saturation, setSaturation] = useState(1);
-  const [planePoint, setPlanePoint] = useState({ x: 0.65, y: 0.45 });
+  const [initialPickerCoordinates] = useState(() => getAccentPickerCoordinates(theme.accent));
+  const [hue, setHue] = useState(initialPickerCoordinates.hue);
+  const [brightness, setBrightness] = useState(initialPickerCoordinates.lightness);
+  const [saturation, setSaturation] = useState(initialPickerCoordinates.saturation);
+  const planePoint = { x: hue / 360, y: 1 - brightness };
   const [isDragging, setIsDragging] = useState(false);
   const [agent, setAgent] = useState<AgentStatus | null>(null);
   const [agentBusy, setAgentBusy] = useState(false);
@@ -48,7 +74,6 @@ export default function SettingsPage({
   const [taskNotificationEnabled, setTaskNotificationEnabled] = useState(
     () => localStorage.getItem(TASK_NOTIFICATION_STORAGE) !== 'off'
   );
-  const [taskNotificationMessage, setTaskNotificationMessage] = useState('');
   const [compactOpacity, setCompactOpacity] = useState(1);
   const compactInteractingRef = useRef(false);
   const compactSaveTimerRef = useRef<number | null>(null);
@@ -56,7 +81,19 @@ export default function SettingsPage({
   const [launcherBusy, setLauncherBusy] = useState(false);
   const [launcherMessage, setLauncherMessage] = useState('');
   const planeRef = useRef<HTMLDivElement>(null);
+  const locallyPreviewedAccentRef = useRef<string | null>(null);
   const transferInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (locallyPreviewedAccentRef.current === theme.accent) {
+      locallyPreviewedAccentRef.current = null;
+      return;
+    }
+    const current = getAccentPickerCoordinates(theme.accent);
+    setHue(current.hue);
+    setSaturation(current.saturation);
+    setBrightness(current.lightness);
+  }, [theme.accent]);
 
   useEffect(() => {
     const refreshMetaSettings = () => {
@@ -72,7 +109,7 @@ export default function SettingsPage({
     void api.launcherConfig(true).then(setLauncherConfig).catch(() => undefined);
     const loadAgent = () => void api.agentStatus(false).then(setAgent).catch(() => setAgent(null));
     loadAgent();
-    const timer = window.setInterval(loadAgent, 3000);
+    const timer = window.setInterval(loadAgent, 10000);
     return () => {
       window.clearInterval(timer);
       if (compactSaveTimerRef.current !== null) window.clearTimeout(compactSaveTimerRef.current);
@@ -135,7 +172,6 @@ export default function SettingsPage({
     setTaskNotificationEnabled(next);
     localStorage.setItem(TASK_NOTIFICATION_STORAGE, next ? 'on' : 'off');
     window.dispatchEvent(new CustomEvent('shiji:task-notification-change'));
-    setTaskNotificationMessage(next ? '已开启：任务达到目标时长后显示桌面提示' : '已关闭：任务完成后仅保留页面内提示');
   };
 
   const refreshLauncherConfig = () =>
@@ -243,8 +279,11 @@ export default function SettingsPage({
   };
 
   const previewColor = (color: string) => {
-    theme.setAccent(color);
-    void api.saveAppearance(theme.mode, color).catch(() => undefined);
+    const normalized = `#${color.replace(/^#/, '').toUpperCase()}`;
+    locallyPreviewedAccentRef.current = normalized;
+    theme.setAccent(normalized);
+    if (theme.accent === normalized) locallyPreviewedAccentRef.current = null;
+    void api.saveAppearance(theme.mode, normalized).catch(() => undefined);
   };
   const updatePlane = (clientX: number, clientY: number) => {
     const rect = planeRef.current?.getBoundingClientRect();
@@ -253,9 +292,9 @@ export default function SettingsPage({
     const y = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
     const nextHue = x * 360;
     const nextBrightness = 1 - y;
-    setPlanePoint({ x, y });
     setHue(nextHue);
     setBrightness(nextBrightness);
+    saveAccentPickerCoordinates(nextHue, saturation);
     const nextColor = hslToHex(nextHue, saturation, nextBrightness);
     previewColor(nextColor);
   };
@@ -390,7 +429,6 @@ export default function SettingsPage({
             {taskNotificationEnabled ? '已开启' : '已关闭'}
           </button>
         </div>
-        {taskNotificationMessage && <div className="toolbar-hint agent-message">{taskNotificationMessage}</div>}
       </div>
 
       <div className="panel appearance-panel">
@@ -418,11 +456,6 @@ export default function SettingsPage({
                   {label}
                 </button>
               ))}
-            </div>
-            <div className="appearance-label animation-label">背景动画</div>
-            <div className="mode-row mode-column animation-mode-column">
-              <button className={`toolbar-button${fogAnimation ? ' active' : ''}`} onClick={() => onFogAnimationChange(!fogAnimation)}>雾动画 {fogAnimation ? '开启' : '关闭'}</button>
-              <button className={`toolbar-button${orbitAnimation ? ' active' : ''}`} onClick={() => onOrbitAnimationChange(!orbitAnimation)}>三环动画 {orbitAnimation ? '开启' : '关闭'}</button>
             </div>
             <div className="appearance-label launcher-section-label">快捷键与启动</div>
             <div className="launcher-rows">
@@ -479,10 +512,45 @@ export default function SettingsPage({
                 onPointerUp={() => setIsDragging(false)}
                 onPointerCancel={() => setIsDragging(false)}
               >
-                <span className="theme-color-marker" style={{ left: `${planePoint.x * 100}%`, top: `${planePoint.y * 100}%` }} />
+                <span
+                  className="theme-color-marker"
+                  style={{
+                    left: `max(11px, min(calc(100% - 11px), ${planePoint.x * 100}%))`,
+                    top: `max(11px, min(calc(100% - 11px), ${planePoint.y * 100}%))`,
+                  }}
+                />
               </div>
-              <input aria-label="颜色深浅度" className="theme-palette-slider shade-slider" type="range" min="0" max="1" step="0.01" value={brightness} onChange={(event) => { const value = Number(event.target.value); setBrightness(value); setPlanePoint((point) => ({ ...point, y: 1 - value })); previewColor(hslToHex(hue, saturation, value)); }} />
-              <input aria-label="饱和度" className="theme-palette-slider saturation-slider" type="range" min="0" max="1" step="0.01" value={saturation} onChange={(event) => { const value = Number(event.target.value); setSaturation(value); previewColor(hslToHex(hue, value, brightness)); }} />
+              <input
+                aria-label="颜色深浅度"
+                className="theme-palette-slider shade-slider"
+                type="range"
+                min="0"
+                max="1"
+                step="0.01"
+                value={brightness}
+                onChange={(event) => {
+                  const value = Number(event.target.value);
+                  setBrightness(value);
+                  saveAccentPickerCoordinates(hue, saturation);
+                  previewColor(hslToHex(hue, saturation, value));
+                }}
+              />
+              <input
+                aria-label="饱和度"
+                className="theme-palette-slider saturation-slider"
+                type="range"
+                min="0"
+                max="1"
+                step="0.01"
+                value={saturation}
+                style={{ background: `linear-gradient(to right, hsl(${hue} 0% ${brightness * 100}%), hsl(${hue} 100% ${brightness * 100}%))` }}
+                onChange={(event) => {
+                  const value = Number(event.target.value);
+                  setSaturation(value);
+                  saveAccentPickerCoordinates(hue, value);
+                  previewColor(hslToHex(hue, value, brightness));
+                }}
+              />
               <div className="panel-opacity-control">
                 <div className="panel-opacity-heading">
                   <span>卡片透明度</span>
@@ -585,6 +653,31 @@ export default function SettingsPage({
       </div>
     </div>
   );
+}
+
+function hexToHsl(hex: string) {
+  const value = hex.replace(/^#/, '');
+  if (!/^[0-9a-f]{6}$/i.test(value)) return { hue: 0, saturation: 0, lightness: 0.5 };
+
+  const red = parseInt(value.slice(0, 2), 16) / 255;
+  const green = parseInt(value.slice(2, 4), 16) / 255;
+  const blue = parseInt(value.slice(4, 6), 16) / 255;
+  const max = Math.max(red, green, blue);
+  const min = Math.min(red, green, blue);
+  const delta = max - min;
+  const lightness = (max + min) / 2;
+  const saturation = delta === 0 ? 0 : delta / (1 - Math.abs(2 * lightness - 1));
+  let hue = 0;
+
+  if (delta > 0) {
+    if (max === red) hue = ((green - blue) / delta) % 6;
+    else if (max === green) hue = (blue - red) / delta + 2;
+    else hue = (red - green) / delta + 4;
+    hue *= 60;
+    if (hue < 0) hue += 360;
+  }
+
+  return { hue, saturation, lightness };
 }
 
 function hslToHex(hue: number, saturation: number, lightness: number): string {

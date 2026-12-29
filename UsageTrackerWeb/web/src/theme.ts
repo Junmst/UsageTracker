@@ -74,7 +74,7 @@ function alpha(hex: string, opacity: number): string {
 function getAccentContrast(hex: string): string {
   const { r, g, b } = parseRgb(hex);
   const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.62 ? '#2C2F3A' : '#FFFFFF';
+  return luminance > 0.62 ? '#2D2D2D' : '#FFFFFF';
 }
 
 function getAccentStrong(hex: string): string {
@@ -84,19 +84,22 @@ function getAccentStrong(hex: string): string {
 export function buildTheme(mode: ThemeMode, accent: string): ThemeColors {
   const isDark = mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
   if (isDark) {
+    // 深色主题使用零饱和纯灰：R=G=B，避免中性区域发蓝。
+    const base = '#262626';
+    const surface = '#2E2E2E';
     return {
       isDark,
       windowBg: 'rgba(0, 0, 0, 0)',
-      panel: 'rgba(0, 0, 0, 0.92)',
-      panelAlt: 'rgba(0, 0, 0, 0.78)',
-      border: 'rgba(255, 255, 255, 0.2)',
+      panel: alpha(base, 0.92),
+      panelAlt: alpha(surface, 0.78),
+      border: 'rgba(255, 255, 255, 0.16)',
       textPrimary: '#FFFFFF',
-      textSecondary: '#C7C7C7',
+      textSecondary: '#C5C5C5',
       accent,
       accentContrast: getAccentContrast(accent),
       accentStrong: getAccentStrong(accent),
       accentSoft: alpha(accent, 0.24),
-      categoryCard: 'rgba(0, 0, 0, 0.86)',
+      categoryCard: alpha(surface, 0.86),
     };
   }
 

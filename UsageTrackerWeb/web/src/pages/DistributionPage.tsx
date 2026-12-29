@@ -61,6 +61,28 @@ function matchesSubjectFilter(
   return subject.toLowerCase() === filter.toLowerCase();
 }
 
+function isSameDistributionData(
+  previous: DistributionResponse | null,
+  next: DistributionResponse
+): boolean {
+  if (!previous || previous.dates.length !== next.dates.length ||
+      previous.sessions.length !== next.sessions.length) return false;
+  if (previous.dates.some((date, index) => date !== next.dates[index])) return false;
+
+  for (let index = 0; index < next.sessions.length; index++) {
+    const oldSession = previous.sessions[index];
+    const newSession = next.sessions[index];
+    if (!oldSession || !newSession || !oldSession.endTime || !newSession.endTime ||
+        oldSession.id !== newSession.id || oldSession.processName !== newSession.processName ||
+        oldSession.windowTitle !== newSession.windowTitle ||
+        oldSession.manualSubject !== newSession.manualSubject ||
+        oldSession.startTime !== newSession.startTime || oldSession.endTime !== newSession.endTime) {
+      return false;
+    }
+  }
+  return true;
+}
+
 interface Props {
   active: boolean;
   theme: ThemeController;
@@ -72,6 +94,7 @@ export default function DistributionPage({ active, theme, subjects, mergeMode }:
   const [days, setDays] = useState(14);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [data, setData] = useState<DistributionResponse | null>(null);
+  const [initialLoadComplete, setInitialLoadComplete] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState(false);
@@ -196,13 +219,14 @@ export default function DistributionPage({ active, theme, subjects, mergeMode }:
       const from = new Date(today);
       from.setDate(from.getDate() - (days - 1));
       const result = await api.distribution(formatDateKey(from), formatDateKey(today), forceRefresh);
-      setData(result);
+      setData((previous) => isSameDistributionData(previous, result) ? previous : result);
       setUpdatedAt(new Date());
       setRefreshError(false);
     } catch {
       if (forceRefresh) setRefreshError(true);
     } finally {
       loadingRef.current = false;
+      setInitialLoadComplete(true);
       if (forceRefresh) setRefreshing(false);
     }
   }, [days]);
@@ -439,7 +463,7 @@ export default function DistributionPage({ active, theme, subjects, mergeMode }:
         </div>
       </div>
 
-      <LoadingTransition loading={!data} className="distribution-loading-transition">
+      <LoadingTransition loading={!initialLoadComplete} className="distribution-loading-transition">
         {!data && <div className="distribution-empty-state"><strong>正在加载时长分布…</strong><span>如果长时间没有图表，请点击“立即刷新”。</span></div>}
         {data ? (
         <div className="distribution-content">

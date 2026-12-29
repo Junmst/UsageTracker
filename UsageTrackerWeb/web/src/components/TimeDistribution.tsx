@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SessionDto } from '../lib/api';
 import {
+  buildRowSegments,
+  buildSegmentEndIndex,
+  findSegmentRange,
+  type DistributionMergeMode,
+  type DistributionSegment,
+} from '../lib/timeDistribution';
+import {
   formatClock,
   formatDurationShort,
   getChineseWeekday,
-  getDayEnd,
   getDayStart,
   parseDateKey,
 } from '../lib/format';
@@ -23,7 +29,14 @@ const MIN_ZOOM = 0.96;
 const DEFAULT_ZOOM = 1.27;
 const DEFAULT_START_MINUTES = 150;
 const MAX_ZOOM = 15;
-const MAX_CACHE_PIXELS = 40_000_000;
+// 按设备像素限制离屏缓存，避免高 DPR 时实际内存放大四倍。
+const MAX_CACHE_PIXELS = 16_000_000;
+const MAX_CACHE_DIMENSION = 16384;
+const MIN_BAR_WIDTH = 2;
+const BATCHED_BAR_WIDTH = 4;
+const SPRITE_MAX_BAR_WIDTH = 256;
+// 最多约 17 MB（DPR 2、256×34），避免长期缩放后缓存无限增长。
+const MAX_SPRITE_CACHE_ENTRIES = 64;
 
 export interface DistributionTheme {
   panel: string;
@@ -43,11 +56,7 @@ interface PreparedSession {
   end: number | null;
 }
 
-interface Segment {
-  session: PreparedSession;
-  startMin: number;
-  endMin: number;
-}
+type RowSegments = DistributionSegment<PreparedSession>[][];
 
 interface ViewState {
   zoom: number;
@@ -55,7 +64,7 @@ interface ViewState {
   offsetY: number;
 }
 
-export type DistributionMergeMode = 'exact' | 'process' | 'continuous';
+export type { DistributionMergeMode } from '../lib/timeDistribution';
 
 function getTimeScaleStep(zoom: number): number {
   if (zoom >= 10) return 10;
@@ -87,8 +96,19 @@ function roundRect(
   height: number,
   radius: number
 ): void {
-  const r = Math.min(radius, width / 2, height / 2);
   ctx.beginPath();
+  appendRoundRectPath(ctx, x, y, width, height, radius);
+}
+
+function appendRoundRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number
+): void {
+  const r = Math.min(radius, width / 2, height / 2);
   ctx.moveTo(x + r, y);
   ctx.lineTo(x + width - r, y);
   ctx.quadraticCurveTo(x + width, y, x + width, y + r);
@@ -129,6 +149,76 @@ function fillGradientBar(
   ctx.globalAlpha = 1;
 }
 
+// 按宽度分桶复用精灵图：极窄分段保持真实圆角，同时不会为每个像素宽度各建一张画布。
+function spriteWidthFor(width: number): number {
+  if (width <= 4) return Math.max(MIN_BAR_WIDTH, Math.round(width));
+  if (width <= 16) return Math.round(width / 2) * 2;
+  if (width <= 64) return Math.round(width / 4) * 4;
+  return Math.round(width / 8) * 8;
+}
+
+function getGradientSprite(
+  width: number,
+  height: number,
+  accent: string,
+  accentSoft: string,
+  dpr: number,
+  spriteCache: Map<string, HTMLCanvasElement>
+): HTMLCanvasElement | null {
+  const logicalWidth = spriteWidthFor(width);
+  const logicalHeight = Math.max(1, Math.round(height));
+  const key = `${accent}|${accentSoft}|${dpr.toFixed(2)}|${logicalHeight}|${logicalWidth}`;
+  const cached = spriteCache.get(key);
+  if (cached) return cached;
+
+  if (spriteCache.size >= MAX_SPRITE_CACHE_ENTRIES) {
+    spriteCache.clear();
+  }
+
+  const sprite = document.createElement('canvas');
+  sprite.width = Math.max(1, Math.round(logicalWidth * dpr));
+  sprite.height = Math.max(1, Math.round(logicalHeight * dpr));
+  const spriteContext = sprite.getContext('2d');
+  if (!spriteContext) return null;
+
+  spriteContext.setTransform(
+    sprite.width / logicalWidth,
+    0,
+    0,
+    sprite.height / logicalHeight,
+    0,
+    0
+  );
+  fillGradientBar(spriteContext, 0, 0, logicalWidth, logicalHeight, accent, accentSoft);
+  spriteCache.set(key, sprite);
+  return sprite;
+}
+
+function fillBarLod(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  accent: string,
+  accentSoft: string,
+  dpr: number,
+  spriteCache: Map<string, HTMLCanvasElement>
+): void {
+  const clampedWidth = Math.max(MIN_BAR_WIDTH, width);
+
+  if (clampedWidth <= SPRITE_MAX_BAR_WIDTH) {
+    const sprite = getGradientSprite(clampedWidth, height, accent, accentSoft, dpr, spriteCache);
+    if (sprite) {
+      ctx.globalAlpha = 1;
+      ctx.drawImage(sprite, x, y, clampedWidth, height);
+      return;
+    }
+  }
+
+  fillGradientBar(ctx, x, y, clampedWidth, height, accent, accentSoft);
+}
+
 interface Props {
   active?: boolean;
   dates: string[];
@@ -159,9 +249,14 @@ export default function TimeDistribution({
     canvas: HTMLCanvasElement;
     zoom: number;
     version: number;
+    rowsReady: number;
   } | null>(null);
+  const spriteCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const rebuildTimerRef = useRef<number | null>(null);
+  const cacheFrameRef = useRef<number | null>(null);
+  const cacheGenerationRef = useRef(0);
   const zoomAnimationRef = useRef<number | null>(null);
+  const tooltipElementRef = useRef<HTMLDivElement>(null);
 
   const [zoomLabel, setZoomLabel] = useState(DEFAULT_ZOOM);
   const zoomLabelRef = useRef(DEFAULT_ZOOM);
@@ -170,6 +265,7 @@ export default function TimeDistribution({
     x: number;
     y: number;
     title: string;
+    sessionId: string;
     process: string;
     subject: string | null;
     range: string;
@@ -192,55 +288,22 @@ export default function TimeDistribution({
     [sessions]
   );
 
-  const dataVersion = useMemo(
-    () => `${orderedDates.length}:${prepared.length}:${prepared[0]?.start ?? 0}`,
-    [orderedDates.length, prepared]
-  );
-  const versionRef = useRef(dataVersion);
-  if (versionRef.current !== dataVersion) {
-    versionRef.current = dataVersion;
-    cacheRef.current = null;
-  }
+  useEffect(() => {
+    spriteCacheRef.current.clear();
+  }, [theme.accent, theme.accentSoft]);
 
-  // 按行预分桶：渲染时只遍历可见行，避免 O(日期 × 会话) 全量扫描
-  const rowSegments = useMemo(() => {
-    const rows: Segment[][] = orderedDates.map(() => []);
-    const now = Date.now();
-    for (const session of prepared) {
-      const end = session.end ?? now;
-      for (let row = 0; row < orderedDates.length; row++) {
-        const dayStart = getDayStart(orderedDates[row]).getTime();
-        const dayEnd = getDayEnd(orderedDates[row]).getTime();
-        if (end <= dayStart || session.start >= dayEnd) continue;
-        const clippedStart = Math.max(session.start, dayStart);
-        const clippedEnd = Math.min(end, dayEnd);
-        if (clippedEnd <= clippedStart) continue;
-        rows[row].push({
-          session,
-          startMin: (clippedStart - dayStart) / 60000,
-          endMin: (clippedEnd - dayStart) / 60000,
-        });
-      }
-    }
-    return rows.map((segments) => {
-      if (mergeMode === 'exact') {
-        return segments.sort((a, b) => a.startMin - b.startMin);
-      }
-      const merged: Segment[] = [];
-      for (const segment of segments.sort((a, b) => a.startMin - b.startMin)) {
-        const previous = merged[merged.length - 1];
-        const sameProcess = previous?.session.processName === segment.session.processName;
-        const closeEnough = segment.startMin <= (previous?.endMin ?? -Infinity) + 0.35;
-        const canMerge = previous && closeEnough && (mergeMode === 'continuous' || sameProcess);
-        if (canMerge) {
-          previous.endMin = Math.max(previous.endMin, segment.endMin);
-          continue;
-        }
-        merged.push({ ...segment });
-      }
-      return merged;
-    });
-  }, [mergeMode, orderedDates, prepared]);
+  // 纯函数预分桶：渲染时只遍历可见行，并复用回归测试覆盖的算法。
+  const rowSegments = useMemo<RowSegments>(
+    () => buildRowSegments(prepared, orderedDates, mergeMode),
+    [mergeMode, orderedDates, prepared]
+  );
+  const rowEndIndexes = useMemo(() => rowSegments.map(buildSegmentEndIndex), [rowSegments]);
+
+  const cancelCacheBuild = useCallback(() => {
+    cacheGenerationRef.current++;
+    if (cacheFrameRef.current !== null) cancelAnimationFrame(cacheFrameRef.current);
+    cacheFrameRef.current = null;
+  }, []);
 
   const rowTotals = useMemo(() => {
     return rowSegments.map((segments) =>
@@ -292,24 +355,35 @@ export default function TimeDistribution({
 
   // 世界空间内容绘制到离屏缓存（网格 + 会话条，不含高亮）
   const buildCache = useCallback(() => {
+    cancelCacheBuild();
+    const generation = cacheGenerationRef.current;
     const metrics = getMetrics();
     if (!metrics) return;
     const view = viewRef.current;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const deviceDpr = Math.min(window.devicePixelRatio || 1, 2);
     const worldWidth = Math.ceil(metrics.baseWidth * view.zoom);
     const worldHeight = Math.ceil(metrics.worldHeight);
-    if (worldWidth * worldHeight > MAX_CACHE_PIXELS) {
+    const dpr = Math.min(deviceDpr, Math.sqrt(MAX_CACHE_PIXELS / (worldWidth * worldHeight)));
+    if (dpr < 1 ||
+        worldWidth * dpr > MAX_CACHE_DIMENSION || worldHeight * dpr > MAX_CACHE_DIMENSION) {
       cacheRef.current = null;
       return;
     }
 
-    const cache = cacheRef.current?.canvas ?? document.createElement('canvas');
+    // Never resize the currently displayed cache while its replacement is incomplete.
+    const cache = document.createElement('canvas');
     cache.width = Math.round(worldWidth * dpr);
     cache.height = Math.round(worldHeight * dpr);
     const ctx = cache.getContext('2d');
     if (!ctx) return;
+    const rowCanvas = document.createElement('canvas');
+    rowCanvas.width = cache.width;
+    rowCanvas.height = Math.ceil(ROW_HEIGHT * dpr);
+    const rowContext = rowCanvas.getContext('2d');
+    if (!rowContext) return;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    rowContext.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, worldWidth, worldHeight);
 
     const minuteStep = getTimeScaleStep(view.zoom);
@@ -358,20 +432,77 @@ export default function TimeDistribution({
     // 会话条
     const barHeight = Math.max(8, Math.min(ROW_HEIGHT - 10, 34));
     const scale = (minutes: number) => minuteToWorldX(minutes, metrics.baseWidth) * view.zoom;
-    for (let row = 0; row < rowSegments.length; row++) {
-      const y = row * ROW_HEIGHT;
-      const barTop = y + (ROW_HEIGHT - barHeight) / 2;
-      for (const segment of rowSegments[row]) {
-        const x = scale(segment.startMin);
-        const width = Math.max(2, scale(segment.endMin) - scale(segment.startMin) - 1);
-        fillGradientBar(ctx, x + 0.5, barTop, width, barHeight, theme.accent, theme.accentSoft);
+    const cacheEntry = { canvas: cache, zoom: view.zoom, version: 1, rowsReady: 0 };
+    cacheRef.current = cacheEntry;
+    renderRef.current();
+    let row = 0;
+    let segmentIndex = 0;
+    const drawBatch = () => {
+      cacheFrameRef.current = null;
+      if (generation !== cacheGenerationRef.current) return;
+      const deadline = performance.now() + 4;
+      let drawn = 0;
+      while (row < rowSegments.length) {
+        if (segmentIndex === 0) rowContext.clearRect(0, 0, worldWidth, ROW_HEIGHT);
+        const barTop = (ROW_HEIGHT - barHeight) / 2;
+        let hasBatchedBars = false;
+        const flushBatchedBars = () => {
+          if (!hasBatchedBars) return;
+          rowContext.fillStyle = theme.accent;
+          rowContext.globalAlpha = 0.98;
+          rowContext.fill();
+          rowContext.globalAlpha = 1;
+          rowContext.beginPath();
+          hasBatchedBars = false;
+        };
+        rowContext.beginPath();
+        while (segmentIndex < rowSegments[row].length) {
+          const segment = rowSegments[row][segmentIndex++];
+          const x = scale(segment.startMin);
+          const width = Math.max(2, scale(segment.endMin) - scale(segment.startMin) - 1);
+          if (width <= BATCHED_BAR_WIDTH) {
+            if (!hasBatchedBars) rowContext.beginPath();
+            appendRoundRectPath(rowContext, x + 0.5, barTop, width, barHeight, 6);
+            hasBatchedBars = true;
+          } else {
+            flushBatchedBars();
+            fillBarLod(
+              rowContext,
+              x + 0.5,
+              barTop,
+              width,
+              barHeight,
+              theme.accent,
+              theme.accentSoft,
+              dpr,
+              spriteCacheRef.current
+            );
+          }
+          if (++drawn % 128 === 0 && performance.now() >= deadline) {
+            flushBatchedBars();
+            cacheFrameRef.current = requestAnimationFrame(drawBatch);
+            return;
+          }
+        }
+        flushBatchedBars();
+        ctx.drawImage(rowCanvas, 0, row * ROW_HEIGHT, worldWidth, ROW_HEIGHT);
+        row++;
+        segmentIndex = 0;
+        cacheEntry.rowsReady = row;
+        if (performance.now() >= deadline) {
+          renderRef.current();
+          cacheFrameRef.current = requestAnimationFrame(drawBatch);
+          return;
+        }
       }
-    }
 
-    cacheRef.current = { canvas: cache, zoom: view.zoom, version: 1 };
-  }, [getMetrics, orderedDates.length, rowSegments, theme.accent, theme.accentSoft, theme.border]);
+    renderRef.current();
+    };
+    cacheFrameRef.current = requestAnimationFrame(drawBatch);
+  }, [cancelCacheBuild, getMetrics, orderedDates.length, rowSegments, theme.accent, theme.accentSoft, theme.border, theme.panel]);
 
   const scheduleRebuild = useCallback(() => {
+    cancelCacheBuild();
     if (rebuildTimerRef.current !== null) {
       window.clearTimeout(rebuildTimerRef.current);
     }
@@ -380,7 +511,7 @@ export default function TimeDistribution({
       buildCache();
       renderRef.current?.();
     }, 140);
-  }, [buildCache]);
+  }, [buildCache, cancelCacheBuild]);
 
   const render = useCallback(() => {
     const metrics = getMetrics();
@@ -431,6 +562,61 @@ export default function TimeDistribution({
     ctx.clip();
     ctx.translate(DATE_COLUMN_WIDTH, HEADER_HEIGHT);
 
+    const drawUncachedBars = (uncachedStartRow: number) => {
+      const barHeight = Math.max(8, Math.min(ROW_HEIGHT - 10, 34));
+      const firstRow = Math.max(uncachedStartRow, Math.floor(view.offsetY / ROW_HEIGHT));
+      const lastRow = Math.min(
+        orderedDates.length - 1,
+        Math.ceil((view.offsetY + viewportHeight) / ROW_HEIGHT)
+      );
+      const startMin = worldXToMinutes(view.offsetX - MIN_BAR_WIDTH / view.zoom, baseWidth);
+      const endMin = worldXToMinutes(view.offsetX + viewportWidth / view.zoom, baseWidth);
+      for (let row = firstRow; row <= lastRow; row++) {
+        const screenY = row * ROW_HEIGHT - view.offsetY;
+        const barTop = screenY + (ROW_HEIGHT - barHeight) / 2;
+        const segments = rowSegments[row] ?? [];
+        const [first, last] = findSegmentRange(segments, rowEndIndexes[row] ?? [], startMin, endMin);
+        let hasBatchedBars = false;
+        const flushBatchedBars = () => {
+          if (!hasBatchedBars) return;
+          ctx.fillStyle = theme.accent;
+          ctx.globalAlpha = 0.98;
+          ctx.fill();
+          ctx.globalAlpha = 1;
+          ctx.beginPath();
+          hasBatchedBars = false;
+        };
+        ctx.beginPath();
+        for (let index = first; index < last; index++) {
+          const segment = segments[index];
+          const worldX = minuteToWorldX(segment.startMin, baseWidth);
+          const screenX = (worldX - view.offsetX) * view.zoom;
+          const screenWidth = (minuteToWorldX(segment.endMin, baseWidth) - worldX) * view.zoom;
+          if (screenX + screenWidth < 0 || screenX > viewportWidth) continue;
+          const barWidth = Math.max(MIN_BAR_WIDTH, screenWidth - 1);
+          if (barWidth <= BATCHED_BAR_WIDTH) {
+            if (!hasBatchedBars) ctx.beginPath();
+            appendRoundRectPath(ctx, screenX + 0.5, barTop, barWidth, barHeight, 6);
+            hasBatchedBars = true;
+            continue;
+          }
+          flushBatchedBars();
+          fillBarLod(
+            ctx,
+            screenX + 0.5,
+            barTop,
+            barWidth,
+            barHeight,
+            theme.accent,
+            theme.accentSoft,
+            dpr,
+            spriteCacheRef.current
+          );
+        }
+        flushBatchedBars();
+      }
+    };
+
     const cache = cacheRef.current;
     const cacheMatchesZoom = cache && Math.abs(cache.zoom - view.zoom) < 0.0001;
     if (cache && cache.canvas.width > 0 && !zoomingRef.current && cacheMatchesZoom) {
@@ -453,6 +639,7 @@ export default function TimeDistribution({
         viewportWidth,
         viewportHeight
       );
+      if (cache.rowsReady < orderedDates.length) drawUncachedBars(cache.rowsReady);
     } else {
       // 未命中：只画可见行，成本与视口大小成正比
       const minuteStep = getTimeScaleStep(view.zoom);
@@ -491,23 +678,7 @@ export default function TimeDistribution({
       ctx.stroke();
       ctx.restore();
 
-      const barHeight = Math.max(8, Math.min(ROW_HEIGHT - 10, 34));
-      const firstRow = Math.max(0, Math.floor(view.offsetY / ROW_HEIGHT));
-      const lastRow = Math.min(
-        orderedDates.length - 1,
-        Math.ceil((view.offsetY + viewportHeight) / ROW_HEIGHT)
-      );
-      for (let row = firstRow; row <= lastRow; row++) {
-        const screenY = row * ROW_HEIGHT - view.offsetY;
-        const barTop = screenY + (ROW_HEIGHT - barHeight) / 2;
-        for (const segment of rowSegments[row] ?? []) {
-          const worldX = minuteToWorldX(segment.startMin, baseWidth);
-          const screenX = (worldX - view.offsetX) * view.zoom;
-          const screenWidth = (minuteToWorldX(segment.endMin, baseWidth) - worldX) * view.zoom;
-          if (screenX + screenWidth < 0 || screenX > viewportWidth) continue;
-          fillGradientBar(ctx, screenX + 0.5, barTop, Math.max(2, screenWidth - 1), barHeight, theme.accent, theme.accentSoft);
-        }
-      }
+      drawUncachedBars(0);
     }
 
     ctx.restore();
@@ -597,6 +768,7 @@ export default function TimeDistribution({
     getMetrics,
     orderedDates,
     rowSegments,
+    rowEndIndexes,
     rowTotals,
     theme.accent,
     theme.accentSoft,
@@ -634,21 +806,35 @@ export default function TimeDistribution({
         defaultViewInitializedRef.current = true;
       }
       cacheRef.current = null;
+      cancelCacheBuild();
       scheduleRender();
+      scheduleRebuild();
     });
     observer.observe(canvas);
     return () => observer.disconnect();
-  }, [active, getDefaultView, scheduleRender]);
+  }, [active, cancelCacheBuild, getDefaultView, scheduleRender, scheduleRebuild]);
 
   useEffect(() => {
     if (!active) return;
     cacheRef.current = null;
     scheduleRender();
     scheduleRebuild();
-  }, [active, rowSegments, scheduleRender, scheduleRebuild]);
+    return cancelCacheBuild;
+  }, [
+    active,
+    cancelCacheBuild,
+    rowSegments,
+    scheduleRender,
+    scheduleRebuild,
+    theme.accent,
+    theme.accentSoft,
+    theme.border,
+    theme.panel,
+  ]);
 
   useEffect(() => {
     if (active) return;
+    cancelCacheBuild();
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -671,7 +857,7 @@ export default function TimeDistribution({
     }
     inertiaRef.current.x = 0;
     inertiaRef.current.y = 0;
-  }, [active]);
+  }, [active, cancelCacheBuild]);
 
   useEffect(
     () => () => {
@@ -679,6 +865,8 @@ export default function TimeDistribution({
       if (rebuildTimerRef.current !== null) window.clearTimeout(rebuildTimerRef.current);
       if (wheelRef.current.frame !== null) cancelAnimationFrame(wheelRef.current.frame);
       if (zoomAnimationRef.current !== null) cancelAnimationFrame(zoomAnimationRef.current);
+      cancelCacheBuild();
+      if (inertiaRef.current.frame !== null) cancelAnimationFrame(inertiaRef.current.frame);
     },
     []
   );
@@ -692,14 +880,17 @@ export default function TimeDistribution({
       if (row < 0 || row >= rowSegments.length) return null;
       const worldX = view.offsetX + (mouseX - DATE_COLUMN_WIDTH) / view.zoom;
       const targetMinutes = worldXToMinutes(worldX, metrics.baseWidth);
-      for (const segment of rowSegments[row]) {
+      const segments = rowSegments[row];
+      const [first, last] = findSegmentRange(segments, rowEndIndexes[row], targetMinutes, targetMinutes);
+      for (let index = first; index < last; index++) {
+        const segment = segments[index];
         if (targetMinutes >= segment.startMin && targetMinutes <= segment.endMin) {
           return { row, segment };
         }
       }
       return null;
     },
-    [getMetrics, rowSegments]
+    [getMetrics, rowSegments, rowEndIndexes]
   );
 
   const stopInertia = () => {
@@ -775,14 +966,27 @@ export default function TimeDistribution({
     const end = new Date(
       getDayStart(orderedDates[hit.row]).getTime() + hit.segment.endMin * 60000
     );
-    setTooltip({
-      x: mouseX,
-      y: mouseY,
-      title: hit.segment.session.windowTitle || hit.segment.session.processName,
-      process: hit.segment.session.processName,
-      subject: hit.segment.session.subject,
-      range: `${formatClock(start)} – ${formatClock(end)}`,
-      duration: formatDurationShort((hit.segment.endMin - hit.segment.startMin) * 60),
+    const title = hit.segment.session.windowTitle || hit.segment.session.processName;
+    const range = `${formatClock(start)} – ${formatClock(end)}`;
+    const subject = hit.segment.session.subject;
+    if (tooltipElementRef.current) {
+      tooltipElementRef.current.style.left = `${Math.min(mouseX + 14, 620)}px`;
+      tooltipElementRef.current.style.top = `${mouseY + 16}px`;
+    }
+    setTooltip((previous) => {
+      if (previous?.sessionId === hit.segment.session.id && previous.title === title &&
+          previous.process === hit.segment.session.processName && previous.subject === subject &&
+          previous.range === range) return previous;
+      return {
+        x: mouseX,
+        y: mouseY,
+        sessionId: hit.segment.session.id,
+        title,
+        process: hit.segment.session.processName,
+        subject,
+        range,
+        duration: formatDurationShort((hit.segment.endMin - hit.segment.startMin) * 60),
+      };
     });
   };
 
@@ -828,7 +1032,20 @@ export default function TimeDistribution({
       event.preventDefault();
       const rect = canvas.getBoundingClientRect();
       const wheel = wheelRef.current;
-      wheel.mouseX = event.clientX - rect.left - DATE_COLUMN_WIDTH;
+      const metrics = getMetrics();
+      wheel.mouseX = clamp(
+        event.clientX - rect.left - DATE_COLUMN_WIDTH,
+        0,
+        metrics?.viewportWidth ?? 0
+      );
+
+      // Do not let a previous drag's inertia compete with the wheel gesture.
+      if (inertiaRef.current.frame !== null) {
+        cancelAnimationFrame(inertiaRef.current.frame);
+        inertiaRef.current.frame = null;
+      }
+      inertiaRef.current.x = 0;
+      inertiaRef.current.y = 0;
 
       const wheelScale = 0.26;
       if (event.ctrlKey || event.metaKey) {
@@ -848,14 +1065,19 @@ export default function TimeDistribution({
         wheel.frame = requestAnimationFrame(animate);
         const current = viewRef.current;
         const smoothing = 0.27;
-        const pendingX = wheel.deltaX * smoothing;
-        const pendingY = wheel.deltaY * smoothing;
-        const pendingZoom = wheel.zoomDelta * smoothing;
+        // Consume the tail in one step; discarding tiny residuals made some
+        // high-resolution trackpad / modified-wheel gestures appear ignored.
+        const consume = (delta: number) => Math.abs(delta) < 0.08 ? delta : delta * smoothing;
+        const pendingX = consume(wheel.deltaX);
+        const pendingY = consume(wheel.deltaY);
+        const pendingZoom = consume(wheel.zoomDelta);
         wheel.deltaX -= pendingX;
         wheel.deltaY -= pendingY;
         wheel.zoomDelta -= pendingZoom;
 
-        const hasMovement = Math.abs(pendingX) > 0.02 || Math.abs(pendingY) > 0.02 || Math.abs(pendingZoom) > 0.02;
+        const hasMovement = Math.abs(wheel.deltaX) > 0.005 ||
+          Math.abs(wheel.deltaY) > 0.005 || Math.abs(wheel.zoomDelta) > 0.005 ||
+          Math.abs(pendingX) > 0 || Math.abs(pendingY) > 0 || Math.abs(pendingZoom) > 0;
         if (!hasMovement) {
           cancelAnimationFrame(wheel.frame);
           wheel.frame = null;
@@ -889,7 +1111,7 @@ export default function TimeDistribution({
       };
       wheel.frame = requestAnimationFrame(animate);
     },
-    [clampView, scheduleRender, scheduleRebuild]
+    [clampView, getMetrics, scheduleRender, scheduleRebuild]
   );
 
   // React 的 onWheel 是被动监听，preventDefault 无效，这里手动挂非被动监听
@@ -965,6 +1187,7 @@ export default function TimeDistribution({
         />
         {tooltip && (
           <div
+            ref={tooltipElementRef}
             className="tooltip"
             style={{ left: Math.min(tooltip.x + 14, 620), top: tooltip.y + 16 }}
           >

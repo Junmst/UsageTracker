@@ -74,6 +74,7 @@ export default function SubjectFilterMenu({ subjects, value, onChange, emptyLabe
       }}
     >
       <button
+        type="button"
         className={`toolbar-button${value ? ' active' : ''}`}
         aria-haspopup="menu"
         aria-expanded={menuOpen}
@@ -84,13 +85,14 @@ export default function SubjectFilterMenu({ subjects, value, onChange, emptyLabe
       {menuMounted && (
         <div className="subject-filter-menu" role="menu">
           <button
+            type="button"
             className={`subject-filter-item${value === null ? ' active' : ''}`}
             onClick={() => {
               onChange(null);
               closeMenu();
             }}
           >
-            全部分类
+            {emptyLabel}
           </button>
           {subjects.map((major) => {
             const majorKey = major.name;
@@ -104,6 +106,7 @@ export default function SubjectFilterMenu({ subjects, value, onChange, emptyLabe
               <div className="subject-filter-major" key={majorKey}>
                 <div className="subject-filter-major-row">
                   <button
+                    type="button"
                     className={`subject-filter-item major-item${value === major.name ? ' active' : ''}`}
                     onClick={() => {
                       onChange(major.name);
@@ -115,6 +118,7 @@ export default function SubjectFilterMenu({ subjects, value, onChange, emptyLabe
                   </button>
                   {hasChildren && (
                     <button
+                      type="button"
                       className="subject-filter-collapse major-collapse"
                       aria-label={`${isMajorCollapsed ? '展开' : '折叠'}${major.name}分类`}
                       aria-expanded={!isMajorCollapsed}
@@ -141,6 +145,7 @@ export default function SubjectFilterMenu({ subjects, value, onChange, emptyLabe
                         <div className="subject-filter-parent" key={parentKey}>
                           <div className="subject-filter-parent-row">
                             <button
+                              type="button"
                               className={`subject-filter-item level-1${value === parent.name ? ' active' : ''}`}
                               onClick={() => {
                                 onChange(parent.name);
@@ -151,6 +156,7 @@ export default function SubjectFilterMenu({ subjects, value, onChange, emptyLabe
                             </button>
                             {children.length > 0 && (
                               <button
+                                type="button"
                                 className="subject-filter-collapse"
                                 aria-label={`${isCollapsed ? '展开' : '折叠'}${parent.name}子类`}
                                 aria-expanded={!isCollapsed}
@@ -168,6 +174,7 @@ export default function SubjectFilterMenu({ subjects, value, onChange, emptyLabe
                           {!isCollapsed && children.map((child) => (
                             <button
                               key={child}
+                              type="button"
                               className={`subject-filter-item level-2${value === child ? ' active' : ''}`}
                               onClick={() => {
                                 onChange(child);
@@ -183,6 +190,7 @@ export default function SubjectFilterMenu({ subjects, value, onChange, emptyLabe
                     {directChildren.map((child) => (
                       <button
                         key={child}
+                        type="button"
                         className={`subject-filter-item level-1 direct-child${value === child ? ' active' : ''}`}
                         onClick={() => {
                           onChange(child);

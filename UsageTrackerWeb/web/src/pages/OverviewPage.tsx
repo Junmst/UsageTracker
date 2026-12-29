@@ -3,10 +3,10 @@ import type { CSSProperties } from 'react';
 import { RankingChart, TrendChart } from '../components/Charts';
 import LoadingTransition from '../components/LoadingTransition';
 import SubjectFilterMenu from '../components/SubjectFilterMenu';
-import { api } from '../lib/api';
+import { api, searchAllSessions } from '../lib/api';
 import type { BucketStat, DailyPoint, Overview, RangeSummary, SubjectDefinition } from '../lib/api';
 import { useDataChange } from '../lib/events';
-import { formatDateKey, formatDurationShort, formatHoursMinutes, parseDateKey } from '../lib/format';
+import { formatDateKey, formatDurationShort, formatHoursMinutes, getDayEnd, getDayStart, parseDateKey } from '../lib/format';
 import type { ThemeController } from '../theme';
 
 interface Props {
@@ -20,9 +20,12 @@ interface Props {
 
 export default function OverviewPage({ date, theme, overviewRange, onOverviewRangeChange, subjects, refreshToken }: Props) {
   const [overview, setOverview] = useState<Overview | null>(null);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [subjectFilter, setSubjectFilter] = useState<string | null>(null);
   const [daily, setDaily] = useState<DailyPoint[]>([]);
   const [top, setTop] = useState<BucketStat[]>([]);
+  const [topTitles, setTopTitles] = useState<BucketStat[]>([]);
+  const [rankingMode, setRankingMode] = useState<'process' | 'title'>('process');
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [calendarMounted, setCalendarMounted] = useState(false);
   const [rangeOpen, setRangeOpen] = useState(false);
@@ -128,7 +131,7 @@ export default function OverviewPage({ date, theme, overviewRange, onOverviewRan
         .catch(() => undefined);
     };
     loadActive();
-    const activeTimer = window.setInterval(loadActive, 2000);
+    const activeTimer = window.setInterval(loadActive, 5000);
     return () => {
       cancelled = true;
       window.clearInterval(activeTimer);
@@ -145,24 +148,55 @@ export default function OverviewPage({ date, theme, overviewRange, onOverviewRan
       void Promise.all([
         api.overview(date, subjectFilter, forceRefresh),
         api.daily(30, subjectFilter, forceRefresh),
-        api.ranking(date, 'process', 10, subjectFilter, forceRefresh),
+        api.ranking(date, 'process', 100, subjectFilter, forceRefresh),
       ])
-        .then(([o, d, r]) => {
+        .then(([o, d, processRanking]) => {
           if (cancelled) return;
-          setOverview(o);
+          const todaySeconds = processRanking.reduce((total, process) => total + process.seconds, 0);
+          setOverview({ ...o, todaySeconds });
           setDaily(d);
-          setTop(r);
+          setTop(processRanking.slice(0, 10));
         })
         .catch(() => undefined)
         .finally(() => {
+          if (!cancelled) setInitialLoading(false);
           if (!cancelled && filterChanged) setSwitching(false);
         });
     };
     load(refreshToken > 0 || autoReloadToken > 0);
-    const timer = window.setInterval(() => load(true), 10000);
+    const timer = window.setInterval(() => load(true), 30000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+    };
+  }, [date, subjectFilter, refreshToken, autoReloadToken]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void searchAllSessions('', { date, subject: subjectFilter })
+      .then(({ items }) => {
+        if (cancelled) return;
+        const rangeStart = getDayStart(parseDateKey(date)).getTime();
+        const rangeEnd = getDayEnd(parseDateKey(date)).getTime();
+        const now = Date.now();
+        const byTitle = new Map<string, BucketStat>();
+        for (const item of items) {
+          const key = item.windowTitle?.trim() || '未命名窗口';
+          const bucket = byTitle.get(key) ?? { key, seconds: 0, sessionCount: 0 };
+          const sessionStart = new Date(item.startTime).getTime();
+          const sessionEnd = item.endTime ? new Date(item.endTime).getTime() : now;
+          bucket.seconds += Math.max(0, Math.min(sessionEnd, rangeEnd) - Math.max(sessionStart, rangeStart)) / 1000;
+          bucket.sessionCount += 1;
+          byTitle.set(key, bucket);
+        }
+        setTopTitles([...byTitle.values()].sort((left, right) => right.seconds - left.seconds).slice(0, 10));
+      })
+      .catch(() => {
+        if (!cancelled) setTopTitles([]);
+      });
+
+    return () => {
+      cancelled = true;
     };
   }, [date, subjectFilter, refreshToken, autoReloadToken]);
 
@@ -269,7 +303,7 @@ export default function OverviewPage({ date, theme, overviewRange, onOverviewRan
   };
 
   return (
-    <LoadingTransition loading={!overview} className="overview-loading-transition">
+    <LoadingTransition loading={initialLoading} className="overview-loading-transition">
     <div className="page overview-page">
       <div className="page-header overview-page-header">
         <div>
@@ -326,7 +360,12 @@ export default function OverviewPage({ date, theme, overviewRange, onOverviewRan
           </div>
           <TrendChart data={displayDaily} theme={theme.colors} />
         </section>
-        <RankingChart data={top} title="今日应用排行" theme={theme.colors} />
+        <RankingChart
+          data={rankingMode === 'process' ? top : topTitles}
+          theme={theme.colors}
+          mode={rankingMode}
+          onModeChange={setRankingMode}
+        />
       </div>
 
       <div className="card-grid overview-metrics">
