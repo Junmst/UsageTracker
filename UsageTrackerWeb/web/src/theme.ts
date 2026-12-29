@@ -31,10 +31,6 @@ const STORAGE_ACCENT = 'shiji.accent';
 const STORAGE_MODE = 'shiji.mode';
 const STORAGE_PANEL_OPACITY = 'shiji.panel-opacity';
 
-// 按深浅模式固定低饱和主题色
-const DARK_ACCENT = '#E5EFFF';
-const LIGHT_ACCENT = '#FFB7D5';
-
 // 透明窗口背景是桌面 WebView2 壳的特性（透出桌面壁纸）；
 // 在普通浏览器中底层是白纸，若沿用透明会让深色模式变成白底浅色字。
 const IS_WEBVIEW2_HOST =
@@ -93,7 +89,6 @@ function getAccentStrong(hex: string): string {
 
 export function buildTheme(mode: ThemeMode, accent: string): ThemeColors {
   const isDark = mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-  accent = isDark ? DARK_ACCENT : LIGHT_ACCENT;
   if (isDark) {
     // 深色主题使用零饱和纯灰：R=G=B，避免中性区域发蓝。
     const base = '#262626';
@@ -230,5 +225,5 @@ export function useTheme(serverAccent?: string | null): ThemeController {
     document.body.style.color = colors.textPrimary;
   }, [colors]);
 
-  return { colors, accent: colors.accent, mode, setAccent, setMode, panelOpacity, setPanelOpacity, palette: FALLBACK_ACCENTS };
+  return { colors, accent, mode, setAccent, setMode, panelOpacity, setPanelOpacity, palette: FALLBACK_ACCENTS };
 }

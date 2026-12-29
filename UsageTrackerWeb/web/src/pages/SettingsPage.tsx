@@ -3,6 +3,7 @@ import { api } from '../lib/api';
 import type { AgentStatus, LauncherConfig, Meta, SubjectDefinition, TransferPreview } from '../lib/api';
 import { useDataChange } from '../lib/events';
 import type { ThemeController } from '../theme';
+import type { DistributionMergeMode } from '../components/TimeDistribution';
 import { HotkeyInput } from '../components/HotkeyInput';
 
 const TASK_NOTIFICATION_STORAGE = 'shiji.task-completion-notification';
@@ -42,9 +43,15 @@ function saveAccentPickerCoordinates(hue: number, saturation: number) {
 
 interface Props {
   theme: ThemeController;
+  distributionMergeMode: DistributionMergeMode;
+  onDistributionMergeModeChange: (value: DistributionMergeMode) => void;
 }
 
-export default function SettingsPage({ theme }: Props) {
+export default function SettingsPage({
+  theme,
+  distributionMergeMode,
+  onDistributionMergeModeChange,
+}: Props) {
   const [meta, setMeta] = useState<Meta | null>(null);
   const [mode, setMode] = useState<'dark' | 'light' | 'system'>(theme.mode);
   const [initialPickerCoordinates] = useState(() => getAccentPickerCoordinates(theme.accent));
@@ -435,7 +442,21 @@ export default function SettingsPage({ theme }: Props) {
               <button className={`toolbar-button${mode === 'system' ? ' active' : ''}`} onClick={() => { setMode('system'); theme.setMode('system'); void api.saveAppearance('System', theme.colors.accent); }}>跟随系统</button>
             </div>
             <div className="appearance-label distribution-merge-label">分布图合并</div>
-            <div className="toolbar-hint">始终使用连续区间合并</div>
+            <div className="mode-row mode-column merge-mode-column">
+              {[
+                ['exact', '精确分段'],
+                ['process', '同进程合并'],
+                ['continuous', '连续区间合并'],
+              ].map(([value, label]) => (
+                <button
+                  key={value}
+                  className={`toolbar-button${distributionMergeMode === value ? ' active' : ''}`}
+                  onClick={() => onDistributionMergeModeChange(value as DistributionMergeMode)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             <div className="appearance-label launcher-section-label">快捷键与启动</div>
             <div className="launcher-rows">
               <div className="launcher-row">
@@ -481,7 +502,55 @@ export default function SettingsPage({ theme }: Props) {
           <div className="appearance-label">主题色</div>
           <div className="theme-palette-editor">
             <div className="theme-palette-main">
-              <div className="toolbar-hint">深色 #E5EFFF · 浅色 #FFB7D5（按模式固定）</div>
+              <div
+                ref={planeRef}
+                className="theme-color-plane"
+                onContextMenu={(event) => event.preventDefault()}
+                style={{ background: `linear-gradient(to top, #000, transparent 52%, #fff), linear-gradient(to right, hsl(0 100% 50%), hsl(60 100% 50%), hsl(120 100% 50%), hsl(180 100% 50%), hsl(240 100% 50%), hsl(300 100% 50%), hsl(360 100% 50%))` }}
+                onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); setIsDragging(true); updatePlane(event.clientX, event.clientY); }}
+                onPointerMove={(event) => { if (event.buttons === 1 || isDragging) updatePlane(event.clientX, event.clientY); }}
+                onPointerUp={() => setIsDragging(false)}
+                onPointerCancel={() => setIsDragging(false)}
+              >
+                <span
+                  className="theme-color-marker"
+                  style={{
+                    left: `max(11px, min(calc(100% - 11px), ${planePoint.x * 100}%))`,
+                    top: `max(11px, min(calc(100% - 11px), ${planePoint.y * 100}%))`,
+                  }}
+                />
+              </div>
+              <input
+                aria-label="颜色深浅度"
+                className="theme-palette-slider shade-slider"
+                type="range"
+                min="0"
+                max="1"
+                step="0.01"
+                value={brightness}
+                onChange={(event) => {
+                  const value = Number(event.target.value);
+                  setBrightness(value);
+                  saveAccentPickerCoordinates(hue, saturation);
+                  previewColor(hslToHex(hue, saturation, value));
+                }}
+              />
+              <input
+                aria-label="饱和度"
+                className="theme-palette-slider saturation-slider"
+                type="range"
+                min="0"
+                max="1"
+                step="0.01"
+                value={saturation}
+                style={{ background: `linear-gradient(to right, hsl(${hue} 0% ${brightness * 100}%), hsl(${hue} 100% ${brightness * 100}%))` }}
+                onChange={(event) => {
+                  const value = Number(event.target.value);
+                  setSaturation(value);
+                  saveAccentPickerCoordinates(hue, value);
+                  previewColor(hslToHex(hue, value, brightness));
+                }}
+              />
               <div className="panel-opacity-control">
                 <div className="panel-opacity-heading">
                   <span>卡片透明度</span>

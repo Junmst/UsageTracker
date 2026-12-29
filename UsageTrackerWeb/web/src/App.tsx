@@ -26,8 +26,9 @@ export default function App() {
   const [subjectManagement, setSubjectManagement] = useState<SubjectManagementSnapshot | null>(null);
   const [overviewRange, setOverviewRange] = useState<RangeSummary | null>(null);
   const [overviewRefreshToken, setOverviewRefreshToken] = useState(0);
-  // 分布图始终使用连续区间合并
-  const distributionMergeMode: DistributionMergeMode = 'continuous';
+  const [distributionMergeMode, setDistributionMergeMode] = useState<DistributionMergeMode>(() =>
+    (localStorage.getItem('shiji-distribution-merge-mode') as DistributionMergeMode | null) ?? 'process'
+  );
   const theme = useTheme(settings?.themeAccentColor);
 
   useEffect(() => {
@@ -193,7 +194,14 @@ export default function App() {
           />
         ))}
         {cachedPage('settings', (
-          <SettingsPage theme={theme} />
+          <SettingsPage
+            theme={theme}
+            distributionMergeMode={distributionMergeMode}
+            onDistributionMergeModeChange={(value) => {
+              setDistributionMergeMode(value);
+              localStorage.setItem('shiji-distribution-merge-mode', value);
+            }}
+          />
         ))}
         </div>
         </main>
