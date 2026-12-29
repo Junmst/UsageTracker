@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { api, type SubjectDefinition, type SubjectDeleteBehavior, type SubjectDeletePreview, type SubjectManagementSnapshot } from '../lib/api';
 import { useDataChange } from '../lib/events';
 
@@ -53,6 +53,10 @@ export default function SubjectManagementPage({ settings, onChanged }: Props) {
   const [deletePreviewLoading, setDeletePreviewLoading] = useState(false);
   const [deleteBehavior, setDeleteBehavior] = useState<SubjectDeleteBehavior>('PreserveHistory');
   const [deleteTarget, setDeleteTarget] = useState('');
+  const [deleteMenuOpen, setDeleteMenuOpen] = useState(false);
+  const [deleteMenuMounted, setDeleteMenuMounted] = useState(false);
+  const deleteMenuCloseTimerRef = useRef<number | null>(null);
+  const deleteMenuRef = useRef<HTMLDivElement>(null);
 
   // 配置在后台被修改（右键分类、其他看板操作等）时自动同步本页，无需手动刷新
   useDataChange(() => onChanged(), true, ['settings']);
@@ -85,6 +89,42 @@ export default function SubjectManagementPage({ settings, onChanged }: Props) {
     if (!parents.some((item) => item.name === parentName)) setParentName('');
     if (!children.includes(childName)) setChildName('');
   }, [major, parents, children, parentName, childName]);
+
+  const openDeleteMenu = () => {
+    if (deleteMenuCloseTimerRef.current !== null) window.clearTimeout(deleteMenuCloseTimerRef.current);
+    deleteMenuCloseTimerRef.current = null;
+    setDeleteMenuMounted(true);
+    setDeleteMenuOpen(true);
+  };
+
+  const closeDeleteMenu = () => {
+    setDeleteMenuOpen(false);
+    if (deleteMenuCloseTimerRef.current !== null) window.clearTimeout(deleteMenuCloseTimerRef.current);
+    deleteMenuCloseTimerRef.current = window.setTimeout(() => {
+      setDeleteMenuMounted(false);
+      deleteMenuCloseTimerRef.current = null;
+    }, 180);
+  };
+
+  useEffect(() => () => {
+    if (deleteMenuCloseTimerRef.current !== null) window.clearTimeout(deleteMenuCloseTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (!deleteMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (deleteMenuRef.current && !deleteMenuRef.current.contains(event.target as Node)) closeDeleteMenu();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeDeleteMenu();
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [deleteMenuOpen]);
 
   useEffect(() => {
     const close = () => setContextMenu(null);
@@ -414,9 +454,21 @@ export default function SubjectManagementPage({ settings, onChanged }: Props) {
           <div className="subject-delete-modal-heading"><div><span className="eyebrow">DELETE PREVIEW</span><h3 id="subject-delete-title">删除分类前确认</h3></div><button className="toolbar-button" type="button" onClick={() => setDeleteDialog(null)}>取消</button></div>
           <p>将删除：{deleteDialog.preview.removedSubjects.join('、') || deleteDialog.names.join('、')}</p>
           {deletePreviewLoading ? <div className="subject-delete-loading" role="status" aria-live="polite"><span className="subject-delete-spinner" aria-hidden="true" /><div><strong>正在统计历史影响…</strong><span>正在检查历史记录与分类规则，请稍候</span></div></div> : <div className="subject-delete-impact-grid"><div><strong>{deleteDialog.preview.affectedRecordCount.toLocaleString()}</strong><span>受影响历史记录</span></div><div><strong>{deleteDialog.preview.manualAssignmentCount.toLocaleString()}</strong><span>手动分类记录</span></div><div><strong>{deleteDialog.preview.keywordRuleCount.toLocaleString()}</strong><span>关键词规则</span></div></div>}
-          {!deletePreviewLoading && <label className="subject-delete-choice"><span>历史记录处理</span><div className="subject-delete-select-wrap"><select className="subject-delete-select" value={deleteBehavior} onChange={(event) => setDeleteBehavior(event.target.value as SubjectDeleteBehavior)}>
-            <option value="PreserveHistory">保留快照（默认）</option><option value="MatchRules">按剩余关键词规则重新匹配</option><option value="PromoteToParent">提升到最近保留的上级分类</option><option value="MoveToCategory">迁移到指定分类</option><option value="Clear">清空分类</option>
-          </select><span className="subject-delete-select-chevron" aria-hidden="true">▾</span></div></label>}
+          {!deletePreviewLoading && <div className={`subject-delete-choice-wrap${deleteMenuMounted ? ' menu-mounted' : ''}${deleteMenuOpen ? ' menu-open' : ''}`} ref={deleteMenuRef}>
+            <span className="subject-delete-choice-label">历史记录处理</span>
+            <button className="subject-delete-trigger" type="button" aria-haspopup="listbox" aria-expanded={deleteMenuOpen} aria-controls="subject-delete-policy-menu" onClick={() => deleteMenuOpen ? closeDeleteMenu() : openDeleteMenu()}>
+              <span>{deleteBehavior === 'PreserveHistory' ? '保留快照（默认）' : deleteBehavior === 'MatchRules' ? '按剩余关键词规则重新匹配' : deleteBehavior === 'PromoteToParent' ? '提升到最近保留的上级分类' : deleteBehavior === 'MoveToCategory' ? '迁移到指定分类' : '清空分类'}</span><span className="subject-delete-select-chevron" aria-hidden="true">▾</span>
+            </button>
+            {deleteMenuMounted && <div className="subject-filter-menu subject-delete-policy-menu" id="subject-delete-policy-menu" role="listbox" aria-label="历史记录处理策略">
+              {([
+                ['PreserveHistory', '保留快照（默认）'],
+                ['MatchRules', '按剩余关键词规则重新匹配'],
+                ['PromoteToParent', '提升到最近保留的上级分类'],
+                ['MoveToCategory', '迁移到指定分类'],
+                ['Clear', '清空分类'],
+              ] as const).map(([value, label]) => <button key={value} className={`subject-filter-item${deleteBehavior === value ? ' active' : ''}`} type="button" role="option" aria-selected={deleteBehavior === value} onClick={() => { setDeleteBehavior(value); closeDeleteMenu(); }}>{label}</button>)}
+            </div>}
+          </div>}
           {!deletePreviewLoading && deleteBehavior === 'MoveToCategory' && <label className="subject-delete-choice"><span>目标分类</span><div className="subject-delete-select-wrap"><select className="subject-delete-select" value={deleteTarget} onChange={(event) => setDeleteTarget(event.target.value)}><option value="">选择目标分类</option>{allSubjects.filter((name) => !deleteDialog.preview.removedSubjects.includes(name)).map((name) => <option key={name} value={name}>{name}</option>)}</select><span className="subject-delete-select-chevron" aria-hidden="true">▾</span></div></label>}
           {!deletePreviewLoading && <p className="subject-delete-hint">历史快照会继续出现在使用明细与分类统计中，但不会用于新记录匹配。</p>}
           <div className="subject-delete-modal-actions"><button className="toolbar-button" type="button" onClick={() => setDeleteDialog(null)}>取消</button><button className="toolbar-button danger-button" type="button" disabled={busy || deletePreviewLoading || (deleteBehavior === 'MoveToCategory' && !deleteTarget)} onClick={() => void executeSubjectDelete()}>{deletePreviewLoading ? '正在统计…' : '确认删除'}</button></div>

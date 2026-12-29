@@ -3280,6 +3280,92 @@ body {
   margin-top: 13px;
 }
 
+.subject-delete-choice-wrap {
+  position: relative;
+  display: grid;
+  gap: 7px;
+  margin-top: 13px;
+}
+
+.subject-delete-choice-label {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.subject-delete-trigger {
+  display: flex;
+  width: 100%;
+  min-height: 42px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 13px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--panel) 72%, var(--accent-soft) 8%);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 160ms ease, box-shadow 160ms ease, background 160ms ease;
+}
+
+:root[data-theme-mode='dark'] .subject-delete-trigger {
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+}
+
+.subject-delete-trigger:hover,
+.subject-delete-trigger:focus-visible {
+  border-color: color-mix(in srgb, var(--accent) 58%, var(--border));
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 17%, transparent);
+}
+
+.subject-delete-trigger .subject-delete-select-chevron {
+  position: static;
+  flex: 0 0 auto;
+  transform: none;
+  transition: transform 180ms ease;
+}
+
+.subject-delete-choice-wrap.menu-open .subject-delete-select-chevron {
+  transform: rotate(180deg);
+}
+
+.subject-delete-policy-menu {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 7px);
+  right: 0;
+  left: 0;
+  min-width: 0;
+  max-height: min(280px, 40dvh);
+  transform-origin: top center;
+}
+
+.subject-delete-policy-menu .subject-filter-item {
+  animation: none;
+}
+
+.subject-delete-policy-menu .subject-filter-item.active {
+  background: color-mix(in srgb, var(--accent-soft) 58%, transparent);
+  color: var(--text-primary);
+}
+
+.subject-delete-policy-menu .subject-filter-item[aria-selected='true']::after {
+  margin-left: auto;
+  color: var(--accent);
+  content: '✓';
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .subject-delete-trigger .subject-delete-select-chevron {
+    transition: none;
+  }
+}
+
 .subject-delete-select-wrap {
   position: relative;
   min-width: 0;
