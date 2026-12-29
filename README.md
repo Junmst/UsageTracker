@@ -9,11 +9,13 @@
 [![Runtime](https://img.shields.io/badge/.NET-8%20self--contained-8A2BE2)](https://github.com/Junmst/UsageTracker/releases/latest)
 [![License: 非商用](https://img.shields.io/badge/license-Non--Commercial-orange)](#-许可证)
 
-### [⬇️ 点击下载最新版（解压即用）](https://github.com/Junmst/UsageTracker/releases/download/v4.1.0/UT-v4.1.0-win-x64.zip)
+### [⬇️ 点击下载已发布版（解压即用）](https://github.com/Junmst/UsageTracker/releases/download/v4.1.0/UT-v4.1.0-win-x64.zip)
+
+> 本 README 对应 `debug` 分支的当前工作区状态（未发布开发版），含尚未合入 `master` 的改动与 Demo 入口。已发布版本内容见 `master` 分支。
 
 <img src="docs/screenshots/overview.png" width="100%" alt="总览页 —— 每日使用节奏与应用排行"/>
 
-*总览 · 每日使用节奏与应用排行*
+*总览 · 深色模式 · 每日使用节奏与应用排行*
 
 </div>
 
@@ -29,10 +31,10 @@
 - **桌面小窗** —— 呼吸灯实时呈现记录 / 空闲 / 看视频状态；吸顶吸附屏幕顶缘、拖动自动吸边、单击进入手动空闲
 - **全局快捷键** —— 自定义组合键，一键手动进入 / 退出空闲
 - **空闲判定自定义** —— 1–1440 分钟自由设置，本地持久化保存
-- **深浅色主题** —— 深色 / 浅色 / 跟随系统 + 34 色强调色预设 + 面板透明度调节
+- **深浅色主题** —— 深色 / 浅色 / 跟随系统 + 34 色强调色预设 + 卡片与小窗背景透明度调节
 - **数据完全本地** —— 无需联网注册；支持使用数据 / 分类配置 / 完整备份的导入导出，导入前预览与冲突统计
 
-## 🆕 v4.1.0 新特性
+## 🆕 v4.1.0 已发布特性
 
 - **分类修改支持"当日 / 全历史"两种生效模式** —— 当日模式只作用于当日及以后，历史记录保持不变；全历史模式重写全部历史；重命名 / 删除分类自动同步维护时间线
 - **小窗背景透明度可调** —— 0–100% 自由调节，设置页拖动即时预览并持久化；0% 时背景、边框、阴影全部消失，仅文字与状态灯可见，整块区域仍可交互
@@ -40,22 +42,30 @@
 - **关键词匹配优先最长命中** —— 同一标题命中多个关键词时按最长者归类（如"计算机专项知识"优先于"计算机"）
 - **数位板书写识别** —— 部分笔驱动不更新系统空闲计时，现补充指针移动检测，数位板书写不再被误判空闲
 
-## 🚧 debug 分支（未发布）
+## 🚧 debug 分支当前改动（未发布）
 
-`debug` 分支包含尚未合入 `master`、未打包发布的改动，用于验证下一阶段功能：
+工作区与 `debug` 分支在 v4.1.0 之上的增量：
 
-- **AI 分析与任务清单 Demo 入口** —— 侧栏新增「AI 分析」「任务清单」页面；与 Super Productivity 的桥接及 AI 分析完整方案见 `docs/任务清单与AI接入改造方案.md`（方案阶段，尚未完整落地）
-- **媒体播放检测增强** —— 新增 `CoreAudioInterfaceIds`、`ForegroundVideoPlaybackDetector` 及对应回归测试，改进音频会话与前台视频播放识别，减少看视频、听音乐被误判空闲
-- **时间分布与前端交互优化** —— 调整时间分布计算与渲染、使用明细、统计、设置页及主题系统
-- **浏览器深色模式适配** —— 透明窗口背景仅保留给桌面 WebView2 壳，普通浏览器使用实色底色，避免深色模式下出现白底浅字
+- **九个看板入口** —— 侧栏 WORKSPACE 组为总览、使用明细、时长分布、进程统计、分类统计、AI分析、任务管理；TOOLS 组为分类管理、设置
+- **AI 分析与任务管理 Demo** —— 新增「AI分析」「任务管理」页面及独立样式，展示示例统计与 Super Productivity 任务状态；目前为 Demo 数据，外部任务桥接尚未接通。完整规划见 `docs/任务清单与AI接入改造方案.md`，AI 定位为使用数据分析师，不决定任务进度或完成状态
+- **媒体播放检测增强** —— 新增 `CoreAudioInterfaceIds`、`ForegroundVideoPlaybackDetector` 及对应回归测试，调整 `GlobalMediaPlaybackMonitor`、`UsageTrackerService`、`UsageTrackerRepository`、`ClassificationResolver`，改进音频会话与前台视频播放识别，减少看视频 / 听音乐被误判空闲
+- **时间分布与前端交互调整** —— 拆分 `lib/timeDistribution.ts`，重做 `TimeDistribution` 渲染，调整总览、明细、统计、设置页、主题系统与后端只读查询
+- **浏览器深色模式适配** —— 透明窗口背景仅保留给桌面 WebView2 壳以透出壁纸；普通浏览器使用实色底色，避免深色模式下出现白底浅字
 - **设计文档** —— `docs/` 下补充系统总体设计说明书、详细设计说明书与任务接入改造方案
+
 ## 🖼️ 界面预览
 
-| 使用明细 | 时间分布 |
+以下截图取自 `debug` 分支当前深色主题界面（1440 × 900）：
+
+| 使用明细 | 时长分布 |
 | --- | --- |
-| <img src="docs/screenshots/sessions.png" width="100%" alt="使用明细"/> | <img src="docs/screenshots/distribution.png" width="100%" alt="时间分布"/> |
-| **分类统计** | **设置** |
-| <img src="docs/screenshots/categories.png" width="100%" alt="分类统计"/> | <img src="docs/screenshots/settings.png" width="100%" alt="设置"/> |
+| <img src="docs/screenshots/sessions.png" width="100%" alt="使用明细"/> | <img src="docs/screenshots/distribution.png" width="100%" alt="时长分布"/> |
+| **进程统计** | **分类统计** |
+| <img src="docs/screenshots/process.png" width="100%" alt="进程统计"/> | <img src="docs/screenshots/categories.png" width="100%" alt="分类统计"/> |
+| **AI分析（Demo）** | **任务管理（Demo）** |
+| <img src="docs/screenshots/ai-analysis.png" width="100%" alt="AI分析"/> | <img src="docs/screenshots/task-center.png" width="100%" alt="任务管理"/> |
+| **设置** | |
+| <img src="docs/screenshots/settings.png" width="100%" alt="设置"/> | |
 
 ## 📦 下载即用
 
@@ -83,8 +93,9 @@
 | --- | --- |
 | `UsageTrackerNative/` | 无窗口后台记录代理（前台采样、UIA 标题、空闲/媒体检测、SQLite） |
 | `UsageTrackerWeb/web/` | React + TypeScript + Vite 前端 |
-| `UsageTrackerWeb/backend/` | ASP.NET Core Minimal API、托盘 / 小窗 / WebView2 壳 |
-| `UsageTrackerNative/tests/` | 核心逻辑回归测试（日界线、跨日裁剪、表达式匹配、分类优先级） |
+| `UsageTrackerWeb/backend/` | ASP.NET Core Minimal API、托盘 / 小窗 / WebView2 壳，内置构建好的 `wwwroot` |
+| `docs/` | 界面截图、系统设计与改造方案文档 |
+| `UsageTrackerNative/tests/` | 核心逻辑回归测试（日界线、跨日裁剪、表达式匹配、分类优先级、媒体检测） |
 
 Web 与 Native 通过 Named Pipe 通信；Web 端以只读方式访问 SQLite（WAL 模式），读写分离互不阻塞。
 
@@ -117,7 +128,7 @@ cd UsageTrackerNative\tests\UsageTrackerNative.Tests
 dotnet test -c Release
 ```
 
-覆盖 4:00 日界线、跨日时长裁剪、搜索表达式匹配、直属子类规则和手动分类优先级。
+覆盖 4:00 日界线、跨日时长裁剪、搜索表达式匹配、直属子类规则和手动分类优先级；`debug` 分支新增核心音频接口 ID 与前台视频播放检测测试。
 
 ## 📄 许可证
 
