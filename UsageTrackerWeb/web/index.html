@@ -9,6 +9,7 @@
       (function () {
         try {
           var root = document.documentElement;
+          var isWebView2 = Boolean(window.chrome && window.chrome.webview);
           var mode = localStorage.getItem('shiji.mode');
           var dark = mode === 'dark' || ((mode === null || mode === 'system') && window.matchMedia('(prefers-color-scheme: dark)').matches);
           var set = function (name, value) { root.style.setProperty(name, value); };
@@ -36,7 +37,7 @@
           op = Math.max(0, Math.min(1, op));
           if (dark) {
             set('color-scheme', 'dark');
-            set('--window-bg', 'rgba(0, 0, 0, 0)');
+            set('--window-bg', isWebView2 ? 'rgba(0, 0, 0, 0)' : '#1C1C1C');
             set('--panel', 'rgba(0, 0, 0, ' + op + ')');
             set('--panel-alt', 'rgba(0, 0, 0, ' + Math.max(0, op - 0.26) + ')');
             set('--category-card', 'rgba(0, 0, 0, ' + Math.max(0, op - 0.4) + ')');
@@ -47,7 +48,11 @@
             set('--shadow-lg', '0 18px 50px rgba(0,0,0,0.45)');
           } else {
             set('color-scheme', 'light');
-            set('--window-bg', 'rgba(255, 255, 255, 0)');
+            set('--window-bg', isWebView2
+              ? 'rgba(255, 255, 255, 0)'
+              : (/^[0-9a-fA-F]{6}$/.test(hex)
+                ? '#' + [mixCh(r, 0.94), mixCh(g, 0.94), mixCh(b, 0.94)].map(function (v) { return v.toString(16).padStart(2, '0'); }).join('').toUpperCase()
+                : '#FFF6FA'));
             set('--panel', 'rgba(255, 255, 255, ' + op + ')');
             set('--panel-alt', 'rgba(255, 255, 255, ' + Math.max(0, op - 0.26) + ')');
             if (!/^[0-9a-fA-F]{6}$/.test(hex)) {

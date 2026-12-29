@@ -31,6 +31,12 @@ const STORAGE_ACCENT = 'shiji.accent';
 const STORAGE_MODE = 'shiji.mode';
 const STORAGE_PANEL_OPACITY = 'shiji.panel-opacity';
 
+// 透明窗口背景是桌面 WebView2 壳的特性（透出桌面壁纸）；
+// 在普通浏览器中底层是白纸，若沿用透明会让深色模式变成白底浅色字。
+const IS_WEBVIEW2_HOST =
+  typeof window !== 'undefined' &&
+  Boolean((window as Window & { chrome?: { webview?: unknown } }).chrome?.webview);
+
 function normalizeAccent(value: string | null | undefined): string | null {
   if (!value) return null;
   let hex = value.trim();
@@ -89,7 +95,7 @@ export function buildTheme(mode: ThemeMode, accent: string): ThemeColors {
     const surface = '#2E2E2E';
     return {
       isDark,
-      windowBg: 'rgba(0, 0, 0, 0)',
+      windowBg: IS_WEBVIEW2_HOST ? 'rgba(0, 0, 0, 0)' : '#1C1C1C',
       panel: alpha(base, 0.92),
       panelAlt: alpha(surface, 0.78),
       border: 'rgba(255, 255, 255, 0.16)',
@@ -107,7 +113,7 @@ export function buildTheme(mode: ThemeMode, accent: string): ThemeColors {
   const base = mix(accent, '#FFFFFF', 0.86);
   return {
     isDark,
-    windowBg: 'rgba(255, 255, 255, 0)',
+    windowBg: IS_WEBVIEW2_HOST ? 'rgba(255, 255, 255, 0)' : mix(accent, '#FFFFFF', 0.94),
     panel: 'rgba(255, 255, 255, 0.72)',
     panelAlt: 'rgba(255, 255, 255, 0.48)',
     border: alpha(mix(accent, '#FFFFFF', 0.55), 0.38),
@@ -215,7 +221,7 @@ export function useTheme(serverAccent?: string | null): ThemeController {
       colors.isDark ? '0 18px 50px rgba(0,0,0,0.45)' : '0 28px 70px rgba(40,40,60,0.14)'
     );
     root.style.setProperty('color-scheme', colors.isDark ? 'dark' : 'light');
-    document.body.style.background = 'transparent';
+    document.body.style.background = IS_WEBVIEW2_HOST ? 'transparent' : '';
     document.body.style.color = colors.textPrimary;
   }, [colors]);
 
