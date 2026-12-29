@@ -14,7 +14,7 @@
           var dark = mode === 'dark' || ((mode === null || mode === 'system') && window.matchMedia('(prefers-color-scheme: dark)').matches);
           var set = function (name, value) { root.style.setProperty(name, value); };
           var mixCh = function (v, ratio) { return Math.round(v + (255 - v) * ratio); };
-          var hex = (localStorage.getItem('shiji.accent') || '').trim().replace('#', '');
+          var hex = dark ? 'E5EFFF' : 'FFB7D5';
           if (hex.length === 8) hex = hex.slice(2);
           if (hex.length === 3) hex = hex.split('').map(function (c) { return c + c; }).join('');
           var r = 0, g = 0, b = 0;
@@ -68,7 +68,7 @@
         } catch (e) { /* 主题预加载失败时回退默认样式 */ }
       })();
     </script>
-    <script type="module" crossorigin src="/assets/index-Cxnlna4G.js"></script>
+    <script type="module" crossorigin src="/assets/index-YkfSudOt.js"></script>
     <link rel="stylesheet" crossorigin href="/assets/index-CPREvcKj.css">
   </head>
   <body>

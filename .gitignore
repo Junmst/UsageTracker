@@ -16,6 +16,9 @@ node_modules/
 error.txt
 output.txt
 
+# WorkBuddy 预览元数据
+*.miora
+
 # IDE / 系统
 .vs/
 .vscode/

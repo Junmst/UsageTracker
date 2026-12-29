@@ -234,7 +234,7 @@ export default function TimeDistribution({
   sessions,
   height = 560,
   theme,
-  mergeMode = 'process',
+  mergeMode = 'continuous',
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewRef = useRef<ViewState>({ zoom: DEFAULT_ZOOM, offsetX: 0, offsetY: 0 });
