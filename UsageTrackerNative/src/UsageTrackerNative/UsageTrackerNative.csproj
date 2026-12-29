@@ -15,9 +15,9 @@
     <Company>时迹</Company>
     <Authors>时迹</Authors>
     <Copyright>Copyright © 2026 时迹</Copyright>
-    <Version>4.2.9</Version>
-    <AssemblyVersion>4.2.9.0</AssemblyVersion>
-    <FileVersion>4.2.9.0</FileVersion>
+    <Version>4.2.10</Version>
+    <AssemblyVersion>4.2.10.0</AssemblyVersion>
+    <FileVersion>4.2.10.0</FileVersion>
     <PackageId>时迹</PackageId>
     <Optimize>true</Optimize>
     <DebugType>none</DebugType>
