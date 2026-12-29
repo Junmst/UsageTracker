@@ -11,7 +11,7 @@
 
 ### [⬇️ 点击下载已发布版（解压即用）](https://github.com/Junmst/UsageTracker/releases/download/v4.1.0/UT-v4.1.0-win-x64.zip)
 
-> 当前版本：**v4.2.0005**（`debug` 分支，未发布开发版），含尚未合入 `master` 的改动与 Demo 入口；已发布版本 **v4.1.0** 见 `master` 分支。
+> 当前版本：**v4.2.0006**（`debug` 分支，未发布开发版），含尚未合入 `master` 的改动与 Demo 入口；已发布版本 **v4.1.0** 见 `master` 分支。
 
 <img src="docs/screenshots/overview.png" width="100%" alt="总览页 —— 每日使用节奏与应用排行"/>
 
