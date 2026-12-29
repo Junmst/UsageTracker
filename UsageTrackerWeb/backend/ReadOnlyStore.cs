@@ -90,6 +90,10 @@ public sealed class ReadOnlyStore
         var keywordResolutionCache = new Dictionary<string, SubjectResolution>(StringComparer.Ordinal);
         foreach (var session in sessions)
         {
+            if (ClassificationResolver.TryGetSubjectSnapshot(session.ManualSubject, out var historicalSubject))
+            {
+                session.HistoricalSubject = historicalSubject;
+            }
             // 按每条记录自身的开始时间解析：当日模式的分类修改不追溯影响更早的历史记录。
             var resolution = ClassificationResolver.ResolveDetailedAt(
                 session.ProcessName,
@@ -307,8 +311,8 @@ public sealed class ReadOnlyStore
     {
         var sessions = GetSessionsIntersecting(start, end, filter);
         return sessions
-            .Where(x => !string.IsNullOrWhiteSpace(x.ManualSubject))
-            .GroupBy(x => x.ManualSubject!, StringComparer.OrdinalIgnoreCase)
+            .Where(x => !string.IsNullOrWhiteSpace(x.HistoricalSubject ?? x.ManualSubject))
+            .GroupBy(x => x.HistoricalSubject ?? x.ManualSubject!, StringComparer.OrdinalIgnoreCase)
             .Select(g => new BucketStatDto
             {
                 Key = g.Key,

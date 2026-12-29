@@ -16,7 +16,7 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'process', title: '进程统计', group: 'WORKSPACE' },
   { id: 'subject', title: '分类统计', group: 'WORKSPACE' },
   { id: 'ai', title: 'AI分析', group: 'WORKSPACE' },
-  { id: 'tasks', title: '任务管理', group: 'WORKSPACE' },
+  { id: 'tasks', title: '任务清单', group: 'WORKSPACE' },
   { id: 'subjectManagement', title: '分类管理', group: 'TOOLS' },
   { id: 'settings', title: '设置', group: 'TOOLS' },
 ];

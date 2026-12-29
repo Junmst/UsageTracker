@@ -10,15 +10,6 @@ import { formatDurationShort, formatHoursMinutes, formatDateKey, getTimeDistribu
 
 const PAGE_SIZE = 50;
 
-const PREVIEW_SP_TODAY_TASKS = [
-  { id: 'exam-notes', title: '国考资料整理', project: '国考备考', tags: ['资料整理', '复习计划'] },
-  { id: 'release-notes', title: '整理项目发布说明', project: '时迹项目', tags: ['发布', '文档'] },
-  { id: 'english-listening', title: '英语听力复习', project: '英语学习', tags: ['听力', '课程'] },
-  { id: 'weekly-review', title: '整理本周复盘', project: '时迹项目', tags: ['周复盘'] },
-];
-
-type ContextMenuMode = 'category' | 'task';
-
 export default function SessionsPage() {
   const [titleKeyword, setTitleKeyword] = useState('');
   const [titleQuery, setTitleQuery] = useState('');
@@ -41,7 +32,6 @@ export default function SessionsPage() {
   const [pageInput, setPageInput] = useState('1');
   const [loading, setLoading] = useState(true);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
-  const [contextMenuMode, setContextMenuMode] = useState<ContextMenuMode>('category');
   const [collapsedContextMajors, setCollapsedContextMajors] = useState<Set<string>>(new Set());
   const [exitingIds, setExitingIds] = useState<Set<string>>(new Set());
   const [selectionBox, setSelectionBox] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
@@ -323,14 +313,6 @@ export default function SessionsPage() {
     }
   };
 
-  const previewAssignSelectedTask = (task: (typeof PREVIEW_SP_TODAY_TASKS)[number]) => {
-    const targetCount = selectedIdList.length;
-    if (targetCount === 0) return;
-    setContextMenu(null);
-    setCanUndoAction(false);
-    setActionMessage(`界面预览：${targetCount} 条所选记录已关联到 SP 任务“${task.title}”；真实保存待后端接入`);
-  };
-
   const deleteSelected = async () => {
     const targets = selectedIdList.length > 0 ? selectedItems : [];
     if (targets.length === 0 || !window.confirm(`确定删除选中的 ${targets.length} 条记录吗？`)) return;
@@ -535,9 +517,8 @@ export default function SessionsPage() {
     }
     setSelectedId(item.id);
     anchorIdRef.current = item.id;
-    // 每次打开右键菜单从现有分类菜单开始，并重置为全部收起
+    // 每次打开右键菜单重置为全部收起
     setCollapsedContextMajors(new Set(subjectDefinitions.map((major) => major.name)));
-    setContextMenuMode('category');
     // 菜单尺寸 240x340（与 CSS 一致），靠近视口右/下边缘时向内夹紧，避免被截断
     const menuWidth = 240;
     const menuHeight = 340;
@@ -699,13 +680,6 @@ export default function SessionsPage() {
       </LoadingTransition>
 
       {contextMenu && <div className="session-context-menu" style={{ left: contextMenu.x, top: contextMenu.y }} onClick={(event) => event.stopPropagation()} onContextMenu={(event) => event.preventDefault()}>
-        <div className={`session-context-switcher${contextMenuMode === 'task' ? ' is-task' : ''}`} role="tablist" aria-label="记录归类方式">
-          <span className="session-context-switcher-indicator" aria-hidden="true" />
-          <button id="session-context-category-tab" type="button" role="tab" aria-controls="session-context-category-panel" aria-selected={contextMenuMode === 'category'} className={`session-context-tab${contextMenuMode === 'category' ? ' active' : ''}`} onClick={() => setContextMenuMode('category')}>分类</button>
-          <button id="session-context-task-tab" type="button" role="tab" aria-controls="session-context-task-panel" aria-selected={contextMenuMode === 'task'} className={`session-context-tab${contextMenuMode === 'task' ? ' active' : ''}`} onClick={() => setContextMenuMode('task')}>任务</button>
-        </div>
-        <div className="session-context-content">
-        <div id="session-context-category-panel" role="tabpanel" aria-labelledby="session-context-category-tab" aria-hidden={contextMenuMode !== 'category'} className={`session-context-pane session-context-category-pane${contextMenuMode === 'category' ? ' is-active' : ''}`}>
           <button type="button" className="session-context-item danger-button" disabled={actionBusy} onClick={() => void deleteSelected()}>
             删除{selectedIdList.length > 1 ? `这 ${selectedIdList.length} 条记录` : '当前记录'}
           </button>
@@ -728,19 +702,6 @@ export default function SessionsPage() {
               </>}
             </div>;
           })}
-        </div>
-        <div id="session-context-task-panel" role="tabpanel" aria-labelledby="session-context-task-tab" aria-hidden={contextMenuMode !== 'task'} className={`session-context-pane session-context-task-pane${contextMenuMode === 'task' ? ' is-active' : ''}`}>
-          <div className="session-context-task-heading"><strong>SP 当日任务</strong><span>界面预览</span></div>
-          <div className="session-context-task-list" role="listbox" aria-label="SP 当日任务">
-            {PREVIEW_SP_TODAY_TASKS.map((task) => (
-              <button type="button" className="session-context-task" key={task.id} disabled={actionBusy} onClick={() => previewAssignSelectedTask(task)}>
-                <strong>{task.title}</strong>
-                <small>{task.project}{task.tags.length > 0 ? ` · ${task.tags.join(' · ')}` : ''}</small>
-              </button>
-            ))}
-          </div>
-        </div>
-        </div>
       </div>}
 
       {hasSelectedDetail && (() => {

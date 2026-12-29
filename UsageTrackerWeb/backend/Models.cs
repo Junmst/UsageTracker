@@ -8,6 +8,7 @@ public sealed class SessionDto
     public DateTime StartTime { get; set; }
     public DateTime? EndTime { get; set; }
     public string? ManualSubject { get; set; }
+    public string? HistoricalSubject { get; set; }
     // 分类来源：manual 手动指定 / keyword 关键词命中 / stored 历史快照 / none 空分类。
     public string? SubjectSource { get; set; }
     // 关键词命中时用户配置的规则原文（含 + * - () 等连接符），供详情面板展示。

@@ -445,6 +445,24 @@ public sealed class ClassificationAndTimeTests
     }
 
     [Fact]
+    public void ExplicitSubjectSnapshotSurvivesCategoryAndKeywordChanges()
+    {
+        var definitions = new List<SubjectDefinition> { new() { Name = "当前分类" } };
+        var rules = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["当前分类"] = ["notepad"]
+        };
+        var snapshot = ClassificationResolver.CreateSubjectSnapshot("已删除分类");
+
+        var result = ClassificationResolver.ResolveDetailedAt(
+            "notepad.exe", "任意窗口", definitions, rules, null, DateTime.Now, snapshot);
+
+        Assert.Equal("已删除分类", result.Subject);
+        Assert.Equal(SubjectResolutionSource.Stored, result.Source);
+        Assert.Null(result.MatchedRule);
+    }
+
+    [Fact]
     public void CompoundExpressionMatchesWithNegation()
     {
         Assert.True(SearchExpressionMatcher.IsMatch("edge * !private", term => term.Equals("edge", StringComparison.OrdinalIgnoreCase)));

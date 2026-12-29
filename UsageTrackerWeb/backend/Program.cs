@@ -365,7 +365,8 @@ app.MapGet("/api/distribution", (string? from, string? to) =>
             windowTitle = x.WindowTitle,
             startTime = x.StartTime.ToString("o"),
             endTime = x.EndTime?.ToString("o"),
-            manualSubject = x.ManualSubject,
+            manualSubject = x.HistoricalSubject ?? x.ManualSubject,
+            subjectSource = x.SubjectSource,
             durationSeconds = x.DurationSeconds
         }).ToList()
     });
@@ -383,8 +384,8 @@ app.MapGet("/api/subject-tree", (string? date) =>
         var pathMap = BuildSubjectPathMap(settingsReader.Load().SubjectDefinitions);
 
         var items = summaries
-            .Where(s => !string.IsNullOrWhiteSpace(s.Key) && pathMap.ContainsKey(s.Key))
-            .Select(s => (Path: pathMap[s.Key], Seconds: s.Seconds, Count: s.SessionCount))
+            .Where(s => !string.IsNullOrWhiteSpace(s.Key))
+            .Select(s => (Path: pathMap.TryGetValue(s.Key, out var path) ? path : (Major: "已删除分类", Parent: (string?)null, Child: (string?)s.Key), Seconds: s.Seconds, Count: s.SessionCount))
             .ToList();
         var majors = new List<SubjectNodeDto>();
         foreach (var majorGroup in items.GroupBy(x => x.Path.Major).OrderByDescending(g => g.Sum(i => i.Seconds)))

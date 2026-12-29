@@ -262,9 +262,25 @@ internal sealed class HeadlessAgentHost : ITrayHost, IDisposable
                         canUndo = _undoActions.Count > 0
                     });
                 }
+                case "subject-delete-preview":
+                {
+                    var names = StringArrayArg("names");
+                    if (names.Count == 0) names = [Arg("name") ?? string.Empty];
+                    return new WebCommandResult(true, Data: _service.PreviewSubjectDelete(names));
+                }
+                case "subject-delete-execute":
+                {
+                    var names = StringArrayArg("names");
+                    if (names.Count == 0) names = [Arg("name") ?? string.Empty];
+                    if (!Enum.TryParse<SubjectDeleteBehavior>(Arg("behavior"), true, out var deleteBehavior)) return new WebCommandResult(false, "删除策略无效");
+                    var before = _service.CreateStateForUndo();
+                    var changed = _service.RemoveSubjects(names, deleteBehavior, Arg("targetSubject"));
+                    if (changed) RegisterUndo(() => _service.RestoreSettingsForUndo(before));
+                    return new WebCommandResult(changed, changed ? string.Empty : "分类不存在或目标分类无效");
+                }
                 case "subject-add-major": return RunSubjectChangeEx(() => { var ok = _service.AddSubject(Arg("name") ?? string.Empty, out var error); return (ok, error); });
                 case "subject-remove-major": return RunSubjectChange(() => _service.RemoveSubject(Arg("name") ?? string.Empty));
-                case "subject-remove-majors": return RunSubjectChange(() => StringArrayArg("names").Count > 0 && StringArrayArg("names").All(_service.RemoveSubject));
+                case "subject-remove-majors": return RunSubjectChange(() => StringArrayArg("names").Count > 0 && _service.RemoveSubjects(StringArrayArg("names"), _service.SubjectDeleteBehavior, null));
                 case "subject-rename-major": return RunSubjectChangeEx(() => { var ok = _service.RenameSubject(Arg("oldName") ?? string.Empty, Arg("newName") ?? string.Empty, out var error); return (ok, error); });
                 case "subject-add-parent": return RunSubjectChangeEx(() => { var ok = _service.AddChildSubject(Arg("major") ?? string.Empty, Arg("name") ?? string.Empty, out var error); return (ok, error); });
                 case "subject-remove-parent": return RunSubjectChange(() => _service.RemoveChildSubject(Arg("major") ?? string.Empty, Arg("name") ?? string.Empty, ArgBool("promoteToParent")));

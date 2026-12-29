@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from 'react';
-import { api, type SubjectDefinition, type SubjectManagementSnapshot } from '../lib/api';
+import { api, type SubjectDefinition, type SubjectDeleteBehavior, type SubjectDeletePreview, type SubjectManagementSnapshot } from '../lib/api';
 import { useDataChange } from '../lib/events';
 
 interface Props {
@@ -49,6 +49,9 @@ export default function SubjectManagementPage({ settings, onChanged }: Props) {
   const [selectedProcesses, setSelectedProcesses] = useState<Set<string>>(emptySet);
   const [anchors, setAnchors] = useState<Partial<Record<SelectionKind, string>>>({});
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; kind: ContextKind } | null>(null);
+  const [deleteDialog, setDeleteDialog] = useState<{ names: string[]; preview: SubjectDeletePreview } | null>(null);
+  const [deleteBehavior, setDeleteBehavior] = useState<SubjectDeleteBehavior>('PreserveHistory');
+  const [deleteTarget, setDeleteTarget] = useState('');
 
   // 配置在后台被修改（右键分类、其他看板操作等）时自动同步本页，无需手动刷新
   useDataChange(() => onChanged(), true, ['settings']);
@@ -212,6 +215,37 @@ export default function SubjectManagementPage({ settings, onChanged }: Props) {
     setContextMenu({ x: Math.min(event.clientX, window.innerWidth - 270), y: Math.min(event.clientY, window.innerHeight - 230), kind });
   };
 
+  const confirmSubjectDelete = async (names: string[]) => {
+    try {
+      const preview = await api.previewSubjectDelete(names);
+      setDeleteBehavior('PreserveHistory');
+      setDeleteTarget('');
+      setDeleteDialog({ names, preview });
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '无法预览删除影响', 'error');
+    }
+  };
+
+  const executeSubjectDelete = async () => {
+    if (!deleteDialog) return;
+    const names = deleteDialog.names;
+    const affected = deleteDialog.preview.affectedRecordCount;
+    const label = names.length > 1 ? `${names.length} 个分类` : `分类「${names[0]}」`;
+    setBusy(true);
+    notify(`正在删除${label}…`, 'info');
+    try {
+      await api.executeSubjectDelete(names, deleteBehavior, deleteTarget || undefined);
+      notify(`已删除${label}；${deleteBehavior === 'PreserveHistory' ? `保留 ${affected} 条历史分类快照` : `处理 ${affected} 条历史记录`}`, 'success');
+      setDeleteDialog(null);
+      clearSelections();
+      await onChanged();
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '删除分类失败', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const deleteSelection = async () => {
     if (!settings) return;
     if (selectedRules.size > 0 && subject) {
@@ -220,18 +254,15 @@ export default function SubjectManagementPage({ settings, onChanged }: Props) {
       return;
     }
     if (selectedChildren.size > 0 && major && parent) {
-      const count = selectedChildren.size;
-      if (window.confirm(`删除选中的 ${count} 个子类？`)) await run('subject-remove-children', { major: major.name, parent: parent.name, names: [...selectedChildren], promoteToParent: settings.deleteBehavior === 'PromoteToParent' }, { pending: `正在删除 ${count} 个子类…`, success: `已删除 ${count} 个子类`, fail: '删除子类失败' });
+      await confirmSubjectDelete([...selectedChildren]);
       return;
     }
     if (selectedParents.size > 0 && major) {
-      const count = selectedParents.size;
-      if (window.confirm(`删除选中的 ${count} 个父类？`)) await run('subject-remove-parents', { major: major.name, names: [...selectedParents], promoteToParent: settings.deleteBehavior === 'PromoteToParent' }, { pending: `正在删除 ${count} 个父类…`, success: `已删除 ${count} 个父类`, fail: '删除父类失败' });
+      await confirmSubjectDelete([...selectedParents]);
       return;
     }
     if (selectedMajors.size > 0) {
-      const count = selectedMajors.size;
-      if (window.confirm(`删除选中的 ${count} 个大类？`)) await run('subject-remove-majors', { names: [...selectedMajors] }, { pending: `正在删除 ${count} 个大类…`, success: `已删除 ${count} 个大类`, fail: '删除大类失败' });
+      await confirmSubjectDelete([...selectedMajors]);
       return;
     }
     if (selectedProcesses.size > 0) {
@@ -284,6 +315,7 @@ export default function SubjectManagementPage({ settings, onChanged }: Props) {
     fail: '添加白名单进程失败',
   };
 
+  const allSubjects = definitions.flatMap((item) => [item.name, ...(item.children ?? []), ...(item.parents ?? []).flatMap((entry) => [entry.name, ...(entry.children ?? [])])]);
   if (!settings) return <div className="panel loading">正在读取桌面版分类设置…</div>;
 
   return (
@@ -301,10 +333,9 @@ export default function SubjectManagementPage({ settings, onChanged }: Props) {
       </div>
       {status && <div className={`panel subject-status-bar status-${statusKind}`}>{status}</div>}
       <div className="panel subject-delete-behavior">
-        <span className="eyebrow">删除行为</span>
-        <strong>{settings.deleteBehavior === 'PromoteToParent' ? '删除后提升到上级' : '删除后按关键词规则重新匹配'}</strong>
-        <span className="toolbar-hint">右键列表项可删除，或使用 Delete</span>
-        <button className="toolbar-button" disabled={busy} onClick={() => void run('subject-set-delete-behavior', { behavior: settings.deleteBehavior === 'PromoteToParent' ? 'MatchRules' : 'PromoteToParent' }, { pending: '正在切换删除策略…', success: settings.deleteBehavior === 'PromoteToParent' ? '已切换为「删除后按关键词规则重新匹配」' : '已切换为「删除后提升到上级」', fail: '切换删除策略失败' })}>切换策略</button>
+        <span className="eyebrow">分类删除</span>
+        <strong>默认保留历史快照</strong>
+        <span className="toolbar-hint">每次删除前单独预览影响并选择历史处理方式</span>
       </div>
 
       <div className="subject-tree-grid">
@@ -338,9 +369,9 @@ export default function SubjectManagementPage({ settings, onChanged }: Props) {
       <div className="subject-tool-grid">
         <section className="panel subject-tool-panel">
           <div className="subject-list-heading"><div><span className="eyebrow">CURRENT PATH</span><h3>{subject || '未选择分类'}</h3></div><span className="tree-path">{major?.name ?? '—'} / {parent?.name ?? '—'} / {childName || '—'}</span></div>
-          <div className="subject-tool-actions"><button className="toolbar-button" disabled={busy || !major} onClick={() => { const name = major && window.prompt('新的大类名称', major.name); if (name) void run('subject-rename-major', { oldName: major.name, newName: name }, { pending: `正在将大类「${major.name}」重命名为「${name}」…`, success: `已将大类「${major.name}」重命名为「${name}」`, fail: '重命名大类失败' }); }}>重命名大类</button><button className="toolbar-button danger-button" disabled={busy || !major} onClick={() => { if (major && window.confirm(`删除大类“${major.name}”？`)) void run('subject-remove-major', { name: major.name }, { pending: `正在删除大类「${major.name}」…`, success: `已删除大类「${major.name}」`, fail: '删除大类失败' }); }}>删除大类</button></div>
-          {parent && <div className="subject-tool-actions"><button className="toolbar-button" disabled={busy} onClick={() => { const name = window.prompt('新的父类名称', parent.name); if (name) void run('subject-rename-parent', { major: major?.name, oldName: parent.name, newName: name }, { pending: `正在将父类「${parent.name}」重命名为「${name}」…`, success: `已将父类「${parent.name}」重命名为「${name}」`, fail: '重命名父类失败' }); }}>重命名父类</button><button className="toolbar-button danger-button" disabled={busy} onClick={() => { if (window.confirm(`删除父类“${parent.name}”？`)) void run('subject-remove-parent', { major: major?.name, name: parent.name, promoteToParent: settings.deleteBehavior === 'PromoteToParent' }, { pending: `正在删除父类「${parent.name}」…`, success: `已删除父类「${parent.name}」`, fail: '删除父类失败' }); }}>删除父类</button></div>}
-          {childName && <div className="subject-tool-actions"><button className="toolbar-button" disabled={busy} onClick={() => { const name = window.prompt('新的子类名称', childName); if (name) void run('subject-rename-child', { major: major?.name, parent: parent?.name, oldName: childName, newName: name }, { pending: `正在将子类「${childName}」重命名为「${name}」…`, success: `已将子类「${childName}」重命名为「${name}」`, fail: '重命名子类失败' }); }}>重命名子类</button><button className="toolbar-button danger-button" disabled={busy} onClick={() => { if (window.confirm(`删除子类“${childName}”？`)) void run('subject-remove-child', { major: major?.name, parent: parent?.name, name: childName, promoteToParent: settings.deleteBehavior === 'PromoteToParent' }, { pending: `正在删除子类「${childName}」…`, success: `已删除子类「${childName}」`, fail: '删除子类失败' }); }}>删除子类</button></div>}
+          <div className="subject-tool-actions"><button className="toolbar-button" disabled={busy || !major} onClick={() => { const name = major && window.prompt('新的大类名称', major.name); if (name) void run('subject-rename-major', { oldName: major.name, newName: name }, { pending: `正在将大类「${major.name}」重命名为「${name}」…`, success: `已将大类「${major.name}」重命名为「${name}」`, fail: '重命名大类失败' }); }}>重命名大类</button><button className="toolbar-button danger-button" disabled={busy || !major} onClick={() => { if (major) void confirmSubjectDelete([major.name]); }}>删除大类</button></div>
+          {parent && <div className="subject-tool-actions"><button className="toolbar-button" disabled={busy} onClick={() => { const name = window.prompt('新的父类名称', parent.name); if (name) void run('subject-rename-parent', { major: major?.name, oldName: parent.name, newName: name }, { pending: `正在将父类「${parent.name}」重命名为「${name}」…`, success: `已将父类「${parent.name}」重命名为「${name}」`, fail: '重命名父类失败' }); }}>重命名父类</button><button className="toolbar-button danger-button" disabled={busy} onClick={() => { void confirmSubjectDelete([parent.name]); }}>删除父类</button></div>}
+          {childName && <div className="subject-tool-actions"><button className="toolbar-button" disabled={busy} onClick={() => { const name = window.prompt('新的子类名称', childName); if (name) void run('subject-rename-child', { major: major?.name, parent: parent?.name, oldName: childName, newName: name }, { pending: `正在将子类「${childName}」重命名为「${name}」…`, success: `已将子类「${childName}」重命名为「${name}」`, fail: '重命名子类失败' }); }}>重命名子类</button><button className="toolbar-button danger-button" disabled={busy} onClick={() => { void confirmSubjectDelete([childName]); }}>删除子类</button></div>}
           {selectedRules.size > 0 && subject && (
             <div className="subject-tool-actions">
               <span className="toolbar-hint">已选 {selectedRules.size} 个关键词</span>
@@ -372,6 +403,19 @@ export default function SubjectManagementPage({ settings, onChanged }: Props) {
       </div>
 
       {contextMenu && <div className="subject-context-menu" style={{ left: contextMenu.x, top: contextMenu.y }} onClick={(event) => event.stopPropagation()} onContextMenu={(event) => event.preventDefault()}><strong>已选 {selectedCounts[contextMenu.kind]} 项</strong><button className="toolbar-button" disabled={busy || selectedCounts[contextMenu.kind] !== 1 || (contextMenu.kind !== 'rule' && contextMenu.kind !== 'process')} onClick={() => { setContextMenu(null); void renameSelection(); }}>重命名</button><button className="toolbar-button danger-button" disabled={busy} onClick={() => { setContextMenu(null); void deleteSelection(); }}>删除已选</button><button className="toolbar-button" disabled={busy} onClick={() => { setContextMenu(null); clearSelections(); }}>取消选择</button></div>}
+      {deleteDialog && <div className="subject-delete-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setDeleteDialog(null); }}>
+        <section className="panel subject-delete-modal" role="dialog" aria-modal="true" aria-labelledby="subject-delete-title">
+          <div className="subject-delete-modal-heading"><div><span className="eyebrow">DELETE PREVIEW</span><h3 id="subject-delete-title">删除分类前确认</h3></div><button className="toolbar-button" type="button" onClick={() => setDeleteDialog(null)}>取消</button></div>
+          <p>将删除：{deleteDialog.preview.removedSubjects.join('、') || deleteDialog.names.join('、')}</p>
+          <div className="subject-delete-impact-grid"><div><strong>{deleteDialog.preview.affectedRecordCount.toLocaleString()}</strong><span>受影响历史记录</span></div><div><strong>{deleteDialog.preview.manualAssignmentCount.toLocaleString()}</strong><span>手动分类记录</span></div><div><strong>{deleteDialog.preview.keywordRuleCount.toLocaleString()}</strong><span>关键词规则</span></div></div>
+          <label className="subject-delete-choice"><span>历史记录处理</span><select value={deleteBehavior} onChange={(event) => setDeleteBehavior(event.target.value as SubjectDeleteBehavior)}>
+            <option value="PreserveHistory">保留快照（默认）</option><option value="MatchRules">按剩余关键词规则重新匹配</option><option value="PromoteToParent">提升到最近保留的上级分类</option><option value="MoveToCategory">迁移到指定分类</option><option value="Clear">清空分类</option>
+          </select></label>
+          {deleteBehavior === 'MoveToCategory' && <label className="subject-delete-choice"><span>目标分类</span><select value={deleteTarget} onChange={(event) => setDeleteTarget(event.target.value)}><option value="">选择目标分类</option>{allSubjects.filter((name) => !deleteDialog.preview.removedSubjects.includes(name)).map((name) => <option key={name} value={name}>{name}</option>)}</select></label>}
+          <p className="subject-delete-hint">历史快照会继续出现在使用明细与分类统计中，但不会用于新记录匹配。</p>
+          <div className="subject-delete-modal-actions"><button className="toolbar-button" type="button" onClick={() => setDeleteDialog(null)}>返回</button><button className="toolbar-button danger-button" type="button" disabled={busy || (deleteBehavior === 'MoveToCategory' && !deleteTarget)} onClick={() => void executeSubjectDelete()}>确认删除</button></div>
+        </section>
+      </div>}
     </div>
   );
 }

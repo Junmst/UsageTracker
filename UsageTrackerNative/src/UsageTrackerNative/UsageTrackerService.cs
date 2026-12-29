@@ -133,7 +133,7 @@ public sealed class UsageTrackerService : IDisposable
     // 桌面悬浮小窗背景不透明度（仅背景），缺省完全不透明。
     public double CompactWindowOpacity { get; private set; } = DefaultCompactWindowOpacity;
     public string ManualIdleShortcutText { get; private set; } = DefaultManualIdleShortcutText;
-    public SubjectDeleteBehavior SubjectDeleteBehavior { get; private set; } = SubjectDeleteBehavior.MatchRules;
+    public SubjectDeleteBehavior SubjectDeleteBehavior { get; private set; } = SubjectDeleteBehavior.PreserveHistory;
     public int DataRetentionDays => MaxDataRetentionDays;
     public string Theme { get; private set; } = "Dark";
     public string Language { get; private set; } = "zh";
@@ -511,7 +511,7 @@ public sealed class UsageTrackerService : IDisposable
     {
         return Enum.TryParse<SubjectDeleteBehavior>(behavior, ignoreCase: true, out var parsed)
             ? parsed
-            : SubjectDeleteBehavior.MatchRules;
+            : SubjectDeleteBehavior.PreserveHistory;
     }
 
     public UsageSession? EnterManualIdle(DateTime? idleStartedAt = null)
@@ -806,24 +806,105 @@ public sealed class UsageTrackerService : IDisposable
         reason = null;
         return true;
     }
-    public bool RemoveSubject(string subject)
+    public SubjectDeletePreview PreviewSubjectDelete(IEnumerable<string> requestedSubjects)
     {
         ReloadSubjectDefinitionsFromSettingsFile();
-        var existing = FindSubject(subject);
-        if (existing is null)
+        var requested = new HashSet<string>(requestedSubjects.Where(x => !string.IsNullOrWhiteSpace(x)), StringComparer.OrdinalIgnoreCase);
+        var removed = CollectSubjectsToDelete(requested);
+        var records = GetAllRecordsForSubjectDelete();
+        var affected = records.Where(record => RecordMatchesDeletedSubjects(record, removed, includeRuleReclassification: true)).ToList();
+        var manualCount = records.Count(record => RecordMatchesDeletedSubjects(record, removed, includeRuleReclassification: false));
+        var ruleCount = _subjectKeywordRules.Keys.Count(removed.Contains);
+        return new SubjectDeletePreview(removed.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList(), affected.Count, manualCount, ruleCount);
+    }
+
+    public bool RemoveSubject(string subject)
+        => RemoveSubjects([subject], SubjectDeleteBehavior.PreserveHistory, null);
+
+    public bool RemoveSubjects(IEnumerable<string> subjects, SubjectDeleteBehavior behavior, string? targetSubject)
+    {
+        ReloadSubjectDefinitionsFromSettingsFile();
+        var requested = new HashSet<string>(subjects.Where(x => !string.IsNullOrWhiteSpace(x)), StringComparer.OrdinalIgnoreCase);
+        var removed = CollectSubjectsToDelete(requested);
+        if (removed.Count == 0 || !ValidateSubjectDeleteTarget(removed, behavior, targetSubject)) return false;
+
+        var before = CreateSettingsDataSnapshot();
+        var recordBefore = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        var activeBefore = _activeRecord?.ManualSubject;
+        var timelineBefore = SnapshotManualSubjectScopes();
+        var keywordRulesBefore = _subjectKeywordRules.ToDictionary(pair => pair.Key, pair => pair.Value.ToList(), StringComparer.OrdinalIgnoreCase);
+        try
         {
-            return false;
+            var allRecords = GetAllRecordsForSubjectDelete();
+            var labelsBefore = allRecords.ToDictionary(record => record.Id, ResolveSubjectForDisplay, StringComparer.OrdinalIgnoreCase);
+            var affectedRecords = allRecords
+                .Where(record => labelsBefore.TryGetValue(record.Id, out var label) && label is not null && removed.Contains(label))
+                .ToList();
+            var promoteTargets = removed.ToDictionary(name => name, name => GetPromotionTarget(name, removed), StringComparer.OrdinalIgnoreCase);
+
+            if (behavior == SubjectDeleteBehavior.PreserveHistory)
+            {
+                foreach (var record in affectedRecords)
+                {
+                    var label = ResolveSubjectForDisplay(record);
+                    if (label is null) continue;
+                    recordBefore.TryAdd(record.Id, record.ManualSubject);
+                    record.ManualSubject = ClassificationResolver.CreateSubjectSnapshot(label);
+                    MarkSubjectDeleteRecordDirty(record);
+                }
+            }
+            else
+            {
+                RemoveManualScopesForCurrentSubjects(removed);
+            }
+
+            _subjectDefinitions.RemoveAll(x => requested.Contains(x.Name));
+            foreach (var definition in _subjectDefinitions.ToList())
+            {
+                definition.Parents.RemoveAll(parent => requested.Contains(parent.Name));
+                definition.Children.RemoveAll(requested.Contains);
+                foreach (var parent in definition.Parents) parent.Children.RemoveAll(requested.Contains);
+            }
+            _subjectDefinitions.RemoveAll(definition => removed.Contains(definition.Name));
+            foreach (var record in affectedRecords)
+            {
+                if (behavior == SubjectDeleteBehavior.PreserveHistory) continue;
+                var previous = labelsBefore[record.Id];
+                if (previous is null || !removed.Contains(previous)) continue;
+                recordBefore.TryAdd(record.Id, record.ManualSubject);
+                record.ManualSubject = ResolveReplacementSubject(record, behavior, targetSubject, promoteTargets.GetValueOrDefault(previous));
+                MarkSubjectDeleteRecordDirty(record);
+            }
+            foreach (var name in removed) _subjectKeywordRules.Remove(name);
+            if (_activeRecord is not null && (SnapshotLabel(_activeRecord.ManualSubject) ?? _activeRecord.ManualSubject) is { } activeLabel && removed.Contains(activeLabel))
+            {
+                _activeRecord.ManualSubject = behavior == SubjectDeleteBehavior.PreserveHistory
+                    ? _activeRecord.ManualSubject
+                    : ResolveReplacementSubject(_activeRecord, behavior, targetSubject, promoteTargets.GetValueOrDefault(activeLabel));
+            }
+
+            SaveState();
+            RaiseChanged(null, ActiveSession);
+            return true;
         }
-        _subjectDefinitions.Remove(existing);
-        var removedSubjects = existing.GetAllSubjectNames().ToList();
-        ClearManualAssignments(removedSubjects);
-        foreach (var removedSubject in removedSubjects)
+        catch
         {
-            _subjectKeywordRules.Remove(removedSubject);
+            ApplySettingsImport(before, ImportSettingsMode.Replace);
+            _subjectKeywordRules.Clear();
+            foreach (var pair in keywordRulesBefore) _subjectKeywordRules[pair.Key] = pair.Value;
+            RestoreManualSubjectScopes(timelineBefore);
+            if (_activeRecord is not null) _activeRecord.ManualSubject = activeBefore;
+            foreach (var record in GetAllRecordsForSubjectDelete())
+            {
+                if (recordBefore.TryGetValue(record.Id, out var previous))
+                {
+                    record.ManualSubject = previous;
+                    MarkSubjectDeleteRecordDirty(record);
+                }
+            }
+            SaveState();
+            throw;
         }
-        SaveState();
-        RaiseChanged(null, ActiveSession);
-        return true;
     }
     public bool RenameSubject(string oldSubject, string newSubject)
         => RenameSubject(oldSubject, newSubject, out _);
@@ -1756,47 +1837,16 @@ public sealed class UsageTrackerService : IDisposable
     }
     public bool RemoveChildSubject(string parentSubject, string childSubject, bool promoteToParent)
     {
-        ReloadSubjectDefinitionsFromSettingsFile();
         var major = FindSubject(parentSubject);
-        if (major is null)
-        {
-            return false;
-        }
-        var existing = major.Parents.FirstOrDefault(x => string.Equals(x.Name, childSubject, StringComparison.OrdinalIgnoreCase));
-        if (existing is null)
-        {
-            return false;
-        }
-        major.Parents.Remove(existing);
-        var removedSubjects = existing.GetAllSubjectNames().ToList();
-        ReclassifyRemovedSubjects(removedSubjects, promoteToParent ? major.Name : null);
-        foreach (var removedSubject in removedSubjects)
-        {
-            _subjectKeywordRules.Remove(removedSubject);
-        }
-        SaveState();
-        RaiseChanged(null, ActiveSession);
-        return true;
+        if (major is null || !major.Parents.Any(item => string.Equals(item.Name, childSubject, StringComparison.OrdinalIgnoreCase))) return false;
+        return RemoveSubjects([childSubject], promoteToParent ? SubjectDeleteBehavior.PromoteToParent : SubjectDeleteBehavior.PreserveHistory, null);
     }
+
     public bool RemoveGrandChildSubject(string majorSubject, string parentSubject, string childSubject, bool promoteToParent)
     {
-        ReloadSubjectDefinitionsFromSettingsFile();
         var parent = FindParentSubject(majorSubject, parentSubject);
-        if (parent is null)
-        {
-            return false;
-        }
-        var existing = parent.Children.FirstOrDefault(x => string.Equals(x, childSubject, StringComparison.OrdinalIgnoreCase));
-        if (existing is null)
-        {
-            return false;
-        }
-        parent.Children.Remove(existing);
-        ReclassifyRemovedSubjects([existing], promoteToParent ? parent.Name : null);
-        _subjectKeywordRules.Remove(existing);
-        SaveState();
-        RaiseChanged(null, ActiveSession);
-        return true;
+        if (parent is null || !parent.Children.Contains(childSubject, StringComparer.OrdinalIgnoreCase)) return false;
+        return RemoveSubjects([childSubject], promoteToParent ? SubjectDeleteBehavior.PromoteToParent : SubjectDeleteBehavior.PreserveHistory, null);
     }
     public void SetManualSubjectScope(UsageSession session, string? manualSubject, DateTime? targetDate)
     {
@@ -2024,6 +2074,16 @@ public sealed class UsageTrackerService : IDisposable
 
     // 分类被删除时：当前生效值属于被删分类的整条时间线作废（删除分类是全局操作，
     // 与既有 flat 删除语义一致），相关记录由调用方按关键词/提升分类重写快照。
+    private void RestoreManualSubjectScopes(Dictionary<string, List<ManualSubjectScope>> snapshot)
+    {
+        _manualSubjectScopes.Clear();
+        foreach (var pair in snapshot)
+        {
+            _manualSubjectScopes[pair.Key] = pair.Value.ToList();
+        }
+        RebuildFlatManualSubjects();
+    }
+
     private void RemoveManualScopesForCurrentSubjects(HashSet<string> subjectSet)
     {
         foreach (var key in _manualSubjectScopes.Keys.ToList())
@@ -4214,6 +4274,126 @@ public sealed class UsageTrackerService : IDisposable
     {
         return FindSubject(majorSubject)?.Parents.FirstOrDefault(x => string.Equals(x.Name, parentSubject, StringComparison.OrdinalIgnoreCase));
     }
+    private HashSet<string> CollectSubjectsToDelete(HashSet<string> requested)
+    {
+        var removed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var definition in _subjectDefinitions)
+        {
+            if (requested.Contains(definition.Name))
+            {
+                foreach (var name in definition.GetAllSubjectNames()) removed.Add(name);
+                continue;
+            }
+            foreach (var parent in definition.Parents)
+            {
+                if (requested.Contains(parent.Name))
+                {
+                    foreach (var name in parent.GetAllSubjectNames()) removed.Add(name);
+                }
+                else
+                {
+                    foreach (var child in parent.Children.Where(requested.Contains)) removed.Add(child);
+                }
+            }
+            foreach (var child in definition.Children.Where(requested.Contains)) removed.Add(child);
+        }
+        removed.IntersectWith(_subjectDefinitions.SelectMany(x => x.GetAllSubjectNames()).Concat(requested));
+        return removed;
+    }
+
+    private List<UsageSessionRecord> GetAllRecordsForSubjectDelete()
+    {
+        var records = _repository.GetSessionsInRange(DateTime.MinValue, DateTime.MaxValue)
+            .ToDictionary(record => record.Id, StringComparer.OrdinalIgnoreCase);
+        lock (_historyLock)
+        {
+            foreach (var record in _history)
+            {
+                record.EnsureId();
+                records[record.Id] = record;
+            }
+        }
+        if (_activeRecord is not null)
+        {
+            _activeRecord.EnsureId();
+            records[_activeRecord.Id] = _activeRecord;
+        }
+        return records.Values.ToList();
+    }
+
+    private bool RecordMatchesDeletedSubjects(UsageSessionRecord record, HashSet<string> removed, bool includeRuleReclassification)
+    {
+        var label = SnapshotLabel(record.ManualSubject) ?? record.ManualSubject;
+        if (label is not null && removed.Contains(label)) return true;
+        if (!includeRuleReclassification) return false;
+        var matched = MatchSubjectByKeyword(record.ProcessName, record.WindowTitle);
+        return matched is not null && removed.Contains(matched);
+    }
+
+    private static string? SnapshotLabel(string? value)
+        => ClassificationResolver.TryGetSubjectSnapshot(value, out var label) ? label : null;
+
+    private bool ValidateSubjectDeleteTarget(HashSet<string> removed, SubjectDeleteBehavior behavior, string? targetSubject)
+    {
+        if (behavior != SubjectDeleteBehavior.MoveToCategory) return true;
+        var target = targetSubject?.Trim();
+        return !string.IsNullOrWhiteSpace(target)
+            && !removed.Contains(target)
+            && SubjectExists(target);
+    }
+
+    private string? GetPromotionTarget(string subject, HashSet<string> removed)
+    {
+        foreach (var definition in _subjectDefinitions)
+        {
+            if (string.Equals(definition.Name, subject, StringComparison.OrdinalIgnoreCase)) return null;
+            var parent = definition.Parents.FirstOrDefault(item =>
+                string.Equals(item.Name, subject, StringComparison.OrdinalIgnoreCase)
+                || item.Children.Contains(subject, StringComparer.OrdinalIgnoreCase));
+            if (parent is null) continue;
+            if (!removed.Contains(parent.Name)) return parent.Name;
+            return removed.Contains(definition.Name) ? null : definition.Name;
+        }
+        return null;
+    }
+
+    private string? ResolveReplacementSubject(UsageSessionRecord record, SubjectDeleteBehavior behavior, string? targetSubject, string? promoteTarget)
+        => behavior switch
+        {
+            SubjectDeleteBehavior.PromoteToParent => promoteTarget,
+            SubjectDeleteBehavior.MoveToCategory => targetSubject?.Trim(),
+            SubjectDeleteBehavior.Clear => null,
+            _ => MatchSubjectByKeyword(record.ProcessName, record.WindowTitle)
+        };
+
+    private void ApplyHistoricalDeleteStrategy(HashSet<string> removed, SubjectDeleteBehavior behavior, string? targetSubject)
+    {
+        var allRecords = GetAllRecordsForSubjectDelete();
+        foreach (var record in allRecords)
+        {
+            var storedLabel = SnapshotLabel(record.ManualSubject) ?? record.ManualSubject;
+            var historical = storedLabel is not null && removed.Contains(storedLabel);
+            if (!historical)
+            {
+                var matched = MatchSubjectByKeyword(record.ProcessName, record.WindowTitle);
+                historical = matched is not null && removed.Contains(matched);
+            }
+            if (!historical) continue;
+            record.ManualSubject = ResolveReplacementSubject(record, behavior, targetSubject, GetPromotionTarget(storedLabel ?? string.Empty, removed));
+            MarkSubjectDeleteRecordDirty(record);
+        }
+    }
+
+    private void MarkSubjectDeleteRecordDirty(UsageSessionRecord record)
+    {
+        record.EnsureId();
+        lock (_saveLock)
+        {
+            _dirtyRecordIds.Add(record.Id);
+            _dirtyRecords[record.Id] = record;
+        }
+    }
+
     private void ReclassifyRemovedSubjects(IEnumerable<string> subjectNames, string? promotedSubject)
     {
         var subjectSet = new HashSet<string>(subjectNames.Where(x => !string.IsNullOrWhiteSpace(x)), StringComparer.OrdinalIgnoreCase);
@@ -4639,9 +4819,18 @@ public sealed record ImportPackagePreview(
     string? SubjectDeleteBehavior);
 public enum SubjectDeleteBehavior
 {
+    PreserveHistory,
     MatchRules,
-    PromoteToParent
+    PromoteToParent,
+    MoveToCategory,
+    Clear
 }
+
+public sealed record SubjectDeletePreview(
+    IReadOnlyList<string> RemovedSubjects,
+    int AffectedRecordCount,
+    int ManualAssignmentCount,
+    int KeywordRuleCount);
 
 public sealed class UsageTrackerSettings
 {

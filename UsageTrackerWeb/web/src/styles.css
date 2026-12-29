@@ -1416,7 +1416,7 @@ body {
 }
 
 .ai-analysis-loading-transition,
-.task-management-loading-transition {
+.task-list-loading-transition {
   min-height: max(320px, calc(100vh - 64px));
 }
 
@@ -1994,6 +1994,7 @@ body {
   box-shadow: var(--glass-popup-shadow);
 }
 
+/* 右键分类菜单：任务页尚未确定，当前仅保留分类操作 */
 .session-context-switcher {
   position: relative;
   isolation: isolate;
@@ -3169,6 +3170,115 @@ body {
   margin-left: auto;
 }
 
+.subject-delete-modal-backdrop {
+  position: fixed;
+  z-index: 1000;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(12, 16, 24, 0.48);
+  backdrop-filter: blur(5px);
+}
+
+.subject-delete-modal {
+  width: min(560px, 100%);
+  max-height: min(86dvh, 760px);
+  overflow-y: auto;
+  padding: 22px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--panel);
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.22);
+}
+
+.subject-delete-modal-heading,
+.subject-delete-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.subject-delete-modal-heading h3 {
+  margin: 5px 0 0;
+  font-size: 19px;
+}
+
+.subject-delete-modal > p {
+  margin: 16px 0;
+  color: var(--text-secondary);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.subject-delete-impact-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 16px 0 20px;
+}
+
+.subject-delete-impact-grid > div {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel-alt);
+}
+
+.subject-delete-impact-grid strong {
+  font-size: 19px;
+  overflow-wrap: anywhere;
+}
+
+.subject-delete-impact-grid span,
+.subject-delete-choice > span {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.subject-delete-choice {
+  display: grid;
+  gap: 7px;
+  margin-top: 13px;
+}
+
+.subject-delete-choice select {
+  min-height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel-alt);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.subject-delete-hint {
+  padding: 10px 12px;
+  border-left: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 30%, transparent);
+  font-size: 11px;
+}
+
+.subject-delete-modal-actions {
+  justify-content: flex-end;
+  margin-top: 18px;
+}
+
+.subject-delete-modal :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 520px) {
+  .subject-delete-modal-backdrop { padding: 12px; }
+  .subject-delete-modal { padding: 16px; }
+  .subject-delete-impact-grid { grid-template-columns: 1fr; }
+}
+
 .subject-manage-layout {
   display: grid;
   grid-template-columns: minmax(230px, 0.72fr) minmax(0, 1.8fr);
@@ -4321,7 +4431,7 @@ button.is-active:not(:disabled) {
 .heat-mid { background: color-mix(in srgb, var(--accent) 52%, var(--category-card)); }
 .heat-high { background: var(--accent); }
 
-/* ─── 智能任务 Demo ─── */
+/* ─── 旧任务 Demo 样式（待任务清单方案确定后整理） ─── */
 .task-center-page {
   gap: 20px;
 }
@@ -5074,7 +5184,7 @@ button.is-active:not(:disabled) {
   font-size: 10px;
 }
 
-/* ─── AI 分析 Demo ─── */
+/* ─── 旧 AI 分析 Demo 样式（待新方案确定后整理） ─── */
 .ai-analysis-page { gap: 20px; }
 .ai-analysis-header { align-items: center; }
 .ai-analysis-actions { justify-content: flex-end; }

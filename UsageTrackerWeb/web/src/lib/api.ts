@@ -131,11 +131,20 @@ export interface SettingsSnapshot {
   sessionsRange?: { from: string; to: string } | null;
 }
 
+export type SubjectDeleteBehavior = 'PreserveHistory' | 'MatchRules' | 'PromoteToParent' | 'MoveToCategory' | 'Clear';
+
+export interface SubjectDeletePreview {
+  removedSubjects: string[];
+  affectedRecordCount: number;
+  manualAssignmentCount: number;
+  keywordRuleCount: number;
+}
+
 export interface SubjectManagementSnapshot {
   subjectDefinitions: SubjectDefinition[];
   keywordRules: Record<string, string[]>;
   parallelWhitelistProcesses: string[];
-  deleteBehavior: 'MatchRules' | 'PromoteToParent' | string;
+  deleteBehavior: SubjectDeleteBehavior | string;
   canUndo: boolean;
 }
 
@@ -249,6 +258,8 @@ export const api = {
   saveCompactOpacity: (opacity: number) => send<void>('/api/settings/compact-opacity', 'POST', { opacity }),
   subjectManagement: (forceRefresh = false) => get<SubjectManagementSnapshot>('/api/subject-management', 0, forceRefresh),
   subjectCommand: (command: string, args: Record<string, unknown> = {}) => send<{ success: boolean; message?: string; data?: unknown }>('/api/subject-management/command', 'POST', { command, args }),
+  previewSubjectDelete: (names: string[]) => api.subjectCommand('subject-delete-preview', { names }).then((result) => result as unknown as SubjectDeletePreview),
+  executeSubjectDelete: (names: string[], behavior: SubjectDeleteBehavior, targetSubject?: string) => api.subjectCommand('subject-delete-execute', { names, behavior, targetSubject }),
   searchVersion: (forceRefresh = false) =>
     get<{ version: string }>('/api/search-version', 0, forceRefresh),
   search: (q: string, skip = 0, take = 50, forceRefresh = false, options?: { date?: string; allHistory?: boolean; mode?: string; subject?: string | null; subjectQuery?: string; rangeFrom?: string; rangeTo?: string }) =>

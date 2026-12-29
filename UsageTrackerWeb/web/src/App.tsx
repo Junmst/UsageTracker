@@ -16,7 +16,7 @@ import { useTheme } from './theme';
 import type { DistributionMergeMode } from './components/TimeDistribution';
 
 const AIAnalysisPage = lazy(() => import('./pages/AIAnalysisPage'));
-const TaskCenterPage = lazy(() => import('./pages/TaskCenterPage'));
+const TaskListPage = lazy(() => import('./pages/TaskListPage'));
 
 export default function App() {
   const [page, setPage] = useState('overview');
@@ -178,8 +178,8 @@ export default function App() {
           </Suspense>
         ))}
         {cachedPage('tasks', (
-          <Suspense fallback={<LoadingFallback className="task-management-loading-transition" />}>
-            <TaskCenterPage subjects={settings?.subjectDefinitions ?? []} />
+          <Suspense fallback={<LoadingFallback className="task-list-loading-transition" />}>
+            <TaskListPage />
           </Suspense>
         ))}
         {cachedPage('subjectManagement', (
