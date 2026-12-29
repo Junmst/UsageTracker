@@ -3874,21 +3874,27 @@ body {
   transition: opacity 0.18s ease, transform 0.18s ease, visibility 0.18s;
 }
 
-.subject-filter.menu-open .subject-filter-menu {
+.subject-filter.menu-open .subject-filter-menu,
+.subject-delete-choice-wrap.menu-open .subject-delete-policy-menu {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
   transform: translateY(0) scale(1);
 }
 
-.subject-filter.menu-open .subject-filter-item {
+.subject-filter.menu-open .subject-filter-item,
+.subject-delete-choice-wrap.menu-open .subject-delete-policy-menu .subject-filter-item {
   animation: menu-item-enter 0.22s both;
 }
 
-.subject-filter.menu-open .subject-filter-item:nth-child(2) { animation-delay: 0.02s; }
-.subject-filter.menu-open .subject-filter-item:nth-child(3) { animation-delay: 0.04s; }
-.subject-filter.menu-open .subject-filter-item:nth-child(4) { animation-delay: 0.06s; }
-.subject-filter.menu-open .subject-filter-item:nth-child(5) { animation-delay: 0.08s; }
+.subject-filter.menu-open .subject-filter-item:nth-child(2),
+.subject-delete-choice-wrap.menu-open .subject-delete-policy-menu .subject-filter-item:nth-child(2) { animation-delay: 0.02s; }
+.subject-filter.menu-open .subject-filter-item:nth-child(3),
+.subject-delete-choice-wrap.menu-open .subject-delete-policy-menu .subject-filter-item:nth-child(3) { animation-delay: 0.04s; }
+.subject-filter.menu-open .subject-filter-item:nth-child(4),
+.subject-delete-choice-wrap.menu-open .subject-delete-policy-menu .subject-filter-item:nth-child(4) { animation-delay: 0.06s; }
+.subject-filter.menu-open .subject-filter-item:nth-child(5),
+.subject-delete-choice-wrap.menu-open .subject-delete-policy-menu .subject-filter-item:nth-child(5) { animation-delay: 0.08s; }
 
 .subject-filter-item {
   background: none;
