@@ -1,6 +1,6 @@
 # debug 分支 · 变更与方向
 
-> 未发布开发版 · 当前 **v4.2.0011**（基于 `master` v4.1.0）
+> 未发布开发版 · 当前 **v4.2.0012**（基于 `master` v4.1.0）
 >
 > 本文只记录 **debug 相对 master 的改动、优化与后续方向**。基础功能、下载安装、架构与构建说明见 [`master` 分支 README](https://gitee.com/junmst/usage-tracker/blob/master/README.md)。
 

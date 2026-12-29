@@ -50,6 +50,7 @@ export default function SubjectManagementPage({ settings, onChanged }: Props) {
   const [anchors, setAnchors] = useState<Partial<Record<SelectionKind, string>>>({});
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; kind: ContextKind } | null>(null);
   const [deleteDialog, setDeleteDialog] = useState<{ names: string[]; preview: SubjectDeletePreview } | null>(null);
+  const [deletePreviewLoading, setDeletePreviewLoading] = useState(false);
   const [deleteBehavior, setDeleteBehavior] = useState<SubjectDeleteBehavior>('PreserveHistory');
   const [deleteTarget, setDeleteTarget] = useState('');
 
@@ -216,13 +217,18 @@ export default function SubjectManagementPage({ settings, onChanged }: Props) {
   };
 
   const confirmSubjectDelete = async (names: string[]) => {
+    setDeleteBehavior('PreserveHistory');
+    setDeleteTarget('');
+    setDeleteDialog({ names, preview: { removedSubjects: names, affectedRecordCount: 0, manualAssignmentCount: 0, keywordRuleCount: 0 } });
+    setDeletePreviewLoading(true);
     try {
       const preview = await api.previewSubjectDelete(names);
-      setDeleteBehavior('PreserveHistory');
-      setDeleteTarget('');
-      setDeleteDialog({ names, preview });
+      setDeleteDialog((current) => current && current.names === names ? { names, preview } : current);
     } catch (error) {
+      setDeleteDialog(null);
       notify(error instanceof Error ? error.message : '无法预览删除影响', 'error');
+    } finally {
+      setDeletePreviewLoading(false);
     }
   };
 
@@ -407,13 +413,13 @@ export default function SubjectManagementPage({ settings, onChanged }: Props) {
         <section className="panel subject-delete-modal" role="dialog" aria-modal="true" aria-labelledby="subject-delete-title">
           <div className="subject-delete-modal-heading"><div><span className="eyebrow">DELETE PREVIEW</span><h3 id="subject-delete-title">删除分类前确认</h3></div><button className="toolbar-button" type="button" onClick={() => setDeleteDialog(null)}>取消</button></div>
           <p>将删除：{deleteDialog.preview.removedSubjects.join('、') || deleteDialog.names.join('、')}</p>
-          <div className="subject-delete-impact-grid"><div><strong>{deleteDialog.preview.affectedRecordCount.toLocaleString()}</strong><span>受影响历史记录</span></div><div><strong>{deleteDialog.preview.manualAssignmentCount.toLocaleString()}</strong><span>手动分类记录</span></div><div><strong>{deleteDialog.preview.keywordRuleCount.toLocaleString()}</strong><span>关键词规则</span></div></div>
-          <label className="subject-delete-choice"><span>历史记录处理</span><select value={deleteBehavior} onChange={(event) => setDeleteBehavior(event.target.value as SubjectDeleteBehavior)}>
+          {deletePreviewLoading ? <div className="subject-delete-loading" role="status" aria-live="polite"><span className="subject-delete-spinner" aria-hidden="true" /><div><strong>正在统计历史影响…</strong><span>正在检查历史记录与分类规则，请稍候</span></div></div> : <div className="subject-delete-impact-grid"><div><strong>{deleteDialog.preview.affectedRecordCount.toLocaleString()}</strong><span>受影响历史记录</span></div><div><strong>{deleteDialog.preview.manualAssignmentCount.toLocaleString()}</strong><span>手动分类记录</span></div><div><strong>{deleteDialog.preview.keywordRuleCount.toLocaleString()}</strong><span>关键词规则</span></div></div>}
+          {!deletePreviewLoading && <label className="subject-delete-choice"><span>历史记录处理</span><div className="subject-delete-select-wrap"><select value={deleteBehavior} onChange={(event) => setDeleteBehavior(event.target.value as SubjectDeleteBehavior)}>
             <option value="PreserveHistory">保留快照（默认）</option><option value="MatchRules">按剩余关键词规则重新匹配</option><option value="PromoteToParent">提升到最近保留的上级分类</option><option value="MoveToCategory">迁移到指定分类</option><option value="Clear">清空分类</option>
-          </select></label>
-          {deleteBehavior === 'MoveToCategory' && <label className="subject-delete-choice"><span>目标分类</span><select value={deleteTarget} onChange={(event) => setDeleteTarget(event.target.value)}><option value="">选择目标分类</option>{allSubjects.filter((name) => !deleteDialog.preview.removedSubjects.includes(name)).map((name) => <option key={name} value={name}>{name}</option>)}</select></label>}
-          <p className="subject-delete-hint">历史快照会继续出现在使用明细与分类统计中，但不会用于新记录匹配。</p>
-          <div className="subject-delete-modal-actions"><button className="toolbar-button" type="button" onClick={() => setDeleteDialog(null)}>返回</button><button className="toolbar-button danger-button" type="button" disabled={busy || (deleteBehavior === 'MoveToCategory' && !deleteTarget)} onClick={() => void executeSubjectDelete()}>确认删除</button></div>
+          </select><span className="subject-delete-select-chevron" aria-hidden="true">▾</span></div></label>}
+          {!deletePreviewLoading && deleteBehavior === 'MoveToCategory' && <label className="subject-delete-choice"><span>目标分类</span><div className="subject-delete-select-wrap"><select value={deleteTarget} onChange={(event) => setDeleteTarget(event.target.value)}><option value="">选择目标分类</option>{allSubjects.filter((name) => !deleteDialog.preview.removedSubjects.includes(name)).map((name) => <option key={name} value={name}>{name}</option>)}</select><span className="subject-delete-select-chevron" aria-hidden="true">▾</span></div></label>}
+          {!deletePreviewLoading && <p className="subject-delete-hint">历史快照会继续出现在使用明细与分类统计中，但不会用于新记录匹配。</p>}
+          <div className="subject-delete-modal-actions"><button className="toolbar-button" type="button" onClick={() => setDeleteDialog(null)}>取消</button><button className="toolbar-button danger-button" type="button" disabled={busy || deletePreviewLoading || (deleteBehavior === 'MoveToCategory' && !deleteTarget)} onClick={() => void executeSubjectDelete()}>{deletePreviewLoading ? '正在统计…' : '确认删除'}</button></div>
         </section>
       </div>}
     </div>

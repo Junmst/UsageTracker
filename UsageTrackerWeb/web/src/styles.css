@@ -3246,14 +3246,83 @@ body {
   margin-top: 13px;
 }
 
+.subject-delete-select-wrap {
+  position: relative;
+  min-width: 0;
+}
+
 .subject-delete-choice select {
-  min-height: 38px;
-  padding: 0 10px;
+  display: block;
+  width: 100%;
+  min-height: 40px;
+  appearance: none;
+  padding: 0 38px 0 12px;
   border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--panel-alt);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel) 86%, var(--panel-alt));
   color: var(--text-primary);
+  color-scheme: light;
   font: inherit;
+  cursor: pointer;
+}
+
+:root[data-theme-mode='dark'] .subject-delete-choice select {
+  color-scheme: dark;
+}
+
+.subject-delete-select-chevron {
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  color: var(--text-secondary);
+  pointer-events: none;
+  transform: translateY(-55%);
+}
+
+.subject-delete-choice select:focus-visible {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.subject-delete-loading {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  min-height: 102px;
+  margin: 16px 0 20px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--panel-alt) 75%, transparent);
+}
+
+.subject-delete-loading > div {
+  display: grid;
+  gap: 3px;
+}
+
+.subject-delete-loading strong {
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.subject-delete-loading span:not(.subject-delete-spinner) {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.subject-delete-spinner {
+  width: 23px;
+  height: 23px;
+  flex: 0 0 23px;
+  border: 2px solid color-mix(in srgb, var(--accent) 22%, var(--border));
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: subject-delete-spin 700ms linear infinite;
+}
+
+@keyframes subject-delete-spin {
+  to { transform: rotate(360deg); }
 }
 
 .subject-delete-hint {
