@@ -197,6 +197,7 @@ export function useTheme(serverAccent?: string | null): ThemeController {
 
   useEffect(() => {
     const root = document.documentElement;
+    root.dataset.themeMode = colors.isDark ? 'dark' : 'light';
     root.style.setProperty('--window-bg', colors.windowBg);
     root.style.setProperty('--panel', colors.panel);
     root.style.setProperty('--panel-alt', colors.panelAlt);
