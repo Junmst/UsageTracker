@@ -441,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "shiji_core"
-version = "4.2.24"
+version = "4.2.25"
 dependencies = [
  "chrono",
  "rusqlite",
