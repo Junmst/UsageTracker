@@ -449,12 +449,24 @@ impl Engine {
         } else {
             let key = format!("{}|{}", row.process_name, row.window_title);
             let process = row.process_name.to_uppercase();
-            let found = self.scope_index.get(&process).and_then(|candidates| {
-                candidates
-                    .iter()
-                    .find(|stored| eq_ignore_case(stored, &key))
-                    .cloned()
-            });
+            let found = self
+                .scopes
+                .get(&key)
+                .map(|_| key.clone())
+                .or_else(|| {
+                    self.scope_index.get(&process).and_then(|candidates| {
+                        candidates
+                            .iter()
+                            .find(|stored| eq_ignore_case(stored, &key))
+                            .cloned()
+                    })
+                })
+                .or_else(|| {
+                    self.scopes
+                        .keys()
+                        .find(|stored| eq_ignore_case(stored, &key))
+                        .cloned()
+                });
             if self.scope_key_cache.len() >= 50000 {
                 self.scope_key_cache.clear();
             }
@@ -661,6 +673,9 @@ impl Engine {
                     .as_ref()
                     .is_some_and(|s| group.iter().any(|g| eq_ignore_case(g, s)))
             {
+                // Parent classifications are represented by their own label; the group set
+                // contains the major and all descendants, so this branch should only reject
+                // genuinely unrelated subjects.
                 continue;
             }
             if !title.matches(|term| match mode {
