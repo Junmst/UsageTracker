@@ -20,7 +20,7 @@ function isSameDistributionData(
   previous: DistributionResponse | null,
   next: DistributionResponse
 ): boolean {
-  if (!previous || previous.mergeMode !== next.mergeMode || previous.dates.length !== next.dates.length ||
+  if (!previous || previous.mergeMode !== next.mergeMode || previous.dataVersion !== next.dataVersion || previous.dates.length !== next.dates.length ||
       previous.sessions.length !== next.sessions.length ||
       previous.summary.totalSeconds !== next.summary.totalSeconds ||
       previous.summary.totalSessionCount !== next.summary.totalSessionCount ||
@@ -149,8 +149,8 @@ export default function DistributionPage({ active, theme, subjects, mergeMode }:
 
   const load = useCallback(async (forceRefresh = false) => {
     const sequence = ++requestSequenceRef.current;
+    setRefreshing(true);
     if (forceRefresh) {
-      setRefreshing(true);
       setRefreshError(false);
     }
     try {

@@ -1395,7 +1395,7 @@ impl Engine {
                     at,
                 )?;
                 Ok(
-                    json!({"dates":(0..=(to-from).num_days()).map(|i|(from+Duration::days(i)).to_string()).collect::<Vec<_>>(),"summary":{"totalSeconds":ticks as f64/TICKS_SECOND as f64,"sessionCount":sessions.len(),"totalSessionCount":total_count,"runningCount":running},"daily":daily.into_iter().map(|(date,ticks)|json!({"date":date,"seconds":ticks as f64/TICKS_SECOND as f64})).collect::<Vec<_>>(),"chartRows":chart_rows,"mergeMode":query.get("mergeMode").map(String::as_str).unwrap_or("process"),"sessions":sessions}),
+                    json!({"dates":(0..=(to-from).num_days()).map(|i|(from+Duration::days(i)).to_string()).collect::<Vec<_>>(),"summary":{"totalSeconds":ticks as f64/TICKS_SECOND as f64,"sessionCount":sessions.len(),"totalSessionCount":total_count,"runningCount":running},"daily":daily.into_iter().map(|(date,ticks)|json!({"date":date,"seconds":ticks as f64/TICKS_SECOND as f64})).collect::<Vec<_>>(),"chartRows":chart_rows,"mergeMode":query.get("mergeMode").map(String::as_str).unwrap_or("process"),"sessions":sessions,"dataVersion":self.version}),
                 )
             }
             _ => Err("Unknown statistics route".to_owned()),
@@ -1410,22 +1410,41 @@ fn build_chart_rows(
     at: i64,
 ) -> Result<Vec<Value>, String> {
     let mut rows = Vec::new();
+    let mut session_segments = sessions
+        .iter()
+        .filter_map(|session| {
+            let begin = parse_time(
+                session["startTime"]
+                    .as_str()
+                    .ok_or("Missing startTime")
+                    .ok()?,
+            )
+            .ok()?;
+            let finish = session["endTime"]
+                .as_str()
+                .and_then(|value| parse_time(value).ok())
+                .unwrap_or(at);
+            Some((begin, finish, session))
+        })
+        .collect::<Vec<_>>();
+    session_segments.sort_by_key(|segment| segment.0);
     for offset in 0..=(to - from).num_days() {
         let date = from + Duration::days(offset);
         let start = day_start(date);
         let end = start + TICKS_DAY;
         let mut segments: Vec<(i64, i64, Value)> = Vec::new();
-        for session in sessions {
-            let begin =
-                parse_time(session["startTime"].as_str().ok_or("Missing startTime")?)?.max(start);
-            let finish = session["endTime"]
-                .as_str()
-                .map(parse_time)
-                .transpose()?
-                .unwrap_or(at)
-                .min(end);
+        let first = session_segments.partition_point(|segment| segment.1 <= start);
+        for (session_start, session_end, session) in session_segments.iter().skip(first) {
+            if *session_end <= start {
+                continue;
+            }
+            let begin = (*session_start).max(start);
+            let finish = (*session_end).min(end);
+            if begin >= end {
+                break;
+            }
             if finish > begin {
-                segments.push((begin, finish, session.clone()));
+                segments.push((begin, finish, (*session).clone()));
             }
         }
         segments.sort_by_key(|s| s.0);

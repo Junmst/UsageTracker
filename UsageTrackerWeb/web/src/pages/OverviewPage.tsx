@@ -106,7 +106,7 @@ export default function OverviewPage({ date, theme, overviewRange, onOverviewRan
   }, [overviewRange]);
 
   useEffect(() => {
-    if (!overviewRange) return;
+    if (!overviewRange || overviewRange.from === overviewRange.to || subjectFilter === null) return;
     let cancelled = false;
     void api.rangeSummary(overviewRange.from, overviewRange.to, subjectFilter)
       .then((range) => {

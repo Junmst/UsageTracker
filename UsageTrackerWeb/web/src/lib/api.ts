@@ -78,6 +78,7 @@ export interface DistributionResponse {
   daily: DailyPoint[];
   chartRows: DistributionChartRow[];
   mergeMode: string;
+  dataVersion?: number;
 }
 
 export interface StatisticsSummary {
