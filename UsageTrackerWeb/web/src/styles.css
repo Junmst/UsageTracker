@@ -530,6 +530,12 @@ body {
   background: transparent;
 }
 
+.page-error-state {
+  margin-top: 16px;
+  padding: 24px;
+  overflow-wrap: anywhere;
+}
+
 .content-fixed {
   overflow: hidden;
   min-height: 0;

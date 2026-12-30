@@ -4,6 +4,7 @@ import TimeDistribution, { type DistributionMergeMode } from '../components/Time
 import { api } from '../lib/api';
 import type { DistributionResponse, SubjectDefinition } from '../lib/api';
 import { useDataChange } from '../lib/events';
+import { usePageActive } from '../lib/pageActivity';
 import { formatDateKey, formatHoursMinutes, getTimeDistributionDate } from '../lib/format';
 import type { ThemeController } from '../theme';
 
@@ -59,15 +60,16 @@ interface Props {
   mergeMode: DistributionMergeMode;
 }
 
-export default function DistributionPage({ active, theme, subjects, mergeMode }: Props) {
+export default function DistributionPage({ active: pageActive, theme, subjects, mergeMode }: Props) {
   const [days, setDays] = useState(14);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [data, setData] = useState<DistributionResponse | null>(null);
   const [initialLoadComplete, setInitialLoadComplete] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [refreshError, setRefreshError] = useState(false);
+  const [refreshError, setRefreshError] = useState('');
   const [subjectFilter, setSubjectFilter] = useState<string | null>(null);
+  const active = usePageActive() && pageActive;
   const [collapsedMajors, setCollapsedMajors] = useState<Set<string>>(new Set());
   const [collapsedParents, setCollapsedParents] = useState<Set<string>>(new Set());
   const [menuOpen, setMenuOpen] = useState(false);
@@ -127,6 +129,13 @@ export default function DistributionPage({ active, theme, subjects, mergeMode }:
   }, []);
 
   useEffect(() => {
+    if (!active) {
+      setMenuOpen(false);
+      setMenuMounted(false);
+      setRangeMenuOpen(false);
+      cancelRangeMenuClose();
+      return;
+    }
     if (!menuOpen && !rangeMenuOpen) return;
     const onPointerDown = (event: MouseEvent) => {
       const target = event.target as Node;
@@ -138,7 +147,7 @@ export default function DistributionPage({ active, theme, subjects, mergeMode }:
     };
     document.addEventListener('mousedown', onPointerDown);
     return () => document.removeEventListener('mousedown', onPointerDown);
-  }, [menuOpen, rangeMenuOpen]);
+  }, [active, menuOpen, rangeMenuOpen]);
 
 
   useEffect(() => {
@@ -162,7 +171,7 @@ export default function DistributionPage({ active, theme, subjects, mergeMode }:
     const sequence = ++requestSequenceRef.current;
     setRefreshing(true);
     if (forceRefresh) {
-      setRefreshError(false);
+      setRefreshError('');
     }
     try {
       const today = getTimeDistributionDate(new Date());
@@ -172,9 +181,11 @@ export default function DistributionPage({ active, theme, subjects, mergeMode }:
       if (sequence !== requestSequenceRef.current) return;
       setData((previous) => isSameDistributionData(previous, result) ? previous : result);
       setUpdatedAt(new Date());
-      setRefreshError(false);
-    } catch {
-      if (sequence === requestSequenceRef.current) setRefreshError(true);
+      setRefreshError('');
+    } catch (error) {
+      if (sequence === requestSequenceRef.current) {
+        setRefreshError(error instanceof Error ? error.message : '分布图加载失败，请重试。');
+      }
     } finally {
       if (sequence === requestSequenceRef.current) {
         setInitialLoadComplete(true);
@@ -213,7 +224,7 @@ export default function DistributionPage({ active, theme, subjects, mergeMode }:
           <div className="page-subtitle">
             {updatedAt && `更新于 ${updatedAt.toLocaleTimeString('zh-CN')}`}
             {refreshing && <span className="refresh-status"> · 正在刷新…</span>}
-            {refreshError && <span className="refresh-status error"> · 刷新失败，仍显示上次数据</span>}
+            {refreshError && <span className="refresh-status error"> · {refreshError}{data ? '（仍显示上次数据）' : ''}</span>}
             {data && ` · ${data.summary.sessionCount} / ${data.summary.totalSessionCount} 段`}
           </div>
         </div>
@@ -416,7 +427,11 @@ export default function DistributionPage({ active, theme, subjects, mergeMode }:
       </div>
 
       <LoadingTransition loading={!initialLoadComplete} className="distribution-loading-transition">
-        {!data && <div className="distribution-empty-state"><strong>正在加载时长分布…</strong><span>如果长时间没有图表，请点击“立即刷新”。</span></div>}
+        {!data && <div className="distribution-empty-state" role={refreshError ? 'alert' : 'status'}>
+          <strong>{refreshError ? '时长分布加载失败' : '正在加载时长分布…'}</strong>
+          <span>{refreshError || '正在读取并绘制分布数据。'}</span>
+          {refreshError && <button className="toolbar-button" onClick={() => void load(true)}>重新加载</button>}
+        </div>}
         {data ? (
         <div className="distribution-content">
           <div className="distribution-summary">

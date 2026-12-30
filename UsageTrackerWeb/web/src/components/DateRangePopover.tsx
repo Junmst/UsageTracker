@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { usePageActive } from '../lib/pageActivity';
 
 type DateRange = { from: string; to: string } | null;
 
@@ -9,6 +10,7 @@ type Props = {
 };
 
 export default function DateRangePopover({ value, onChange, max }: Props) {
+  const pageActive = usePageActive();
   const [open, setOpen] = useState(false);
   const [closing, setClosing] = useState(false);
   const [from, setFrom] = useState(value?.from ?? '');
@@ -50,12 +52,13 @@ export default function DateRangePopover({ value, onChange, max }: Props) {
   }, [value, max]);
 
   useEffect(() => {
+    if (!pageActive) { setOpen(false); setClosing(false); cancelScheduledClose(); return; }
     const close = (event: MouseEvent) => {
       if (!ref.current?.contains(event.target as Node)) scheduleClose();
     };
     document.addEventListener('mousedown', close);
     return () => document.removeEventListener('mousedown', close);
-  }, [open]);
+  }, [pageActive, open]);
 
   useEffect(() => () => cancelScheduledClose(), []);
 

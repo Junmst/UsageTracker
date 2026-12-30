@@ -19,9 +19,9 @@
     <Product>时迹Web</Product>
     <Title>时迹Web</Title>
     <Description>时迹 只读网页看板（复用桌面版数据）</Description>
-    <Version>4.2.22</Version>
-    <AssemblyVersion>4.2.22.0</AssemblyVersion>
-    <FileVersion>4.2.22.0</FileVersion>
+    <Version>4.2.24</Version>
+    <AssemblyVersion>4.2.24.0</AssemblyVersion>
+    <FileVersion>4.2.24.0</FileVersion>
     <InvariantGlobalization>false</InvariantGlobalization>
     <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
     <!-- 本机托盘小服务（仅服务 127.0.0.1 的 WebView2），无需 Server GC 的多核堆：
@@ -30,7 +30,7 @@
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
     <!-- 前端构建直接生成 wwwroot，dotnet build/publish 会先执行 npm ci 和 npm run build。 -->
     <EnableDefaultContentItems>true</EnableDefaultContentItems>
-    <EnableFrontendBuild Condition="'$(SkipFrontendBuild)' != 'true'">true</EnableFrontendBuild>
+    <EnableFrontendBuild Condition="'$(EnableFrontendBuild)' == '' And '$(SkipFrontendBuild)' != 'true'">true</EnableFrontendBuild>
   </PropertyGroup>
 
   <!-- 发布后删除 WPF 冗余程序集（WebView2 携带，但 Web 只用 WinForms 宿主） -->
@@ -108,11 +108,21 @@
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
   </ItemGroup>
 
-  <Target Name="BuildFrontendAssets" BeforeTargets="Build;Publish" Condition="'$(EnableFrontendBuild)' == 'true' And Exists('$(MSBuildProjectDirectory)\..\web\package-lock.json')">
+  <Target Name="BuildFrontendAssets" BeforeTargets="PrepareForBuild;ResolveStaticWebAssetsConfiguration" Condition="'$(DesignTimeBuild)' != 'true' And '$(EnableFrontendBuild)' == 'true' And Exists('$(MSBuildProjectDirectory)\..\web\package-lock.json')">
     <Exec WorkingDirectory="$(MSBuildProjectDirectory)\..\web" Command="npm ci --ignore-scripts --no-audit --no-fund &amp;&amp; npm run build"
           Condition="!Exists('$(MSBuildProjectDirectory)\..\web\node_modules\typescript\bin\tsc')" />
     <Exec WorkingDirectory="$(MSBuildProjectDirectory)\..\web" Command="npm run build"
           Condition="Exists('$(MSBuildProjectDirectory)\..\web\node_modules\typescript\bin\tsc')" />
+    <ItemGroup>
+      <!-- Remove evaluated items, including old hashed files that Vite just removed. -->
+      <Content Remove="@(Content)" Condition="$([System.String]::Copy('%(Content.FullPath)').StartsWith('$(MSBuildProjectDirectory)\wwwroot\'))" />
+      <StaticWebAsset Remove="@(StaticWebAsset)" Condition="'%(StaticWebAsset.SourceId)' == '$(PackageId)' And '%(StaticWebAsset.SourceType)' == 'Discovered'" />
+      <Content Include="wwwroot\**" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="VerifyPublishedFrontendAssets" AfterTargets="Publish" Condition="'$(EnableFrontendBuild)' == 'true' Or Exists('$(PublishDir)wwwroot\index.html')">
+    <Exec WorkingDirectory="$(MSBuildProjectDirectory)\..\web" Command="node verify-frontend.mjs &quot;$(PublishDir).&quot;" />
   </Target>
 
 </Project>

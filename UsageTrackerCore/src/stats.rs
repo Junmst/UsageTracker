@@ -1373,7 +1373,7 @@ impl Engine {
                 let running = selected.iter().filter(|(r, _)| r.end.is_none()).count();
                 let daily = daily_values(selected.iter().map(|(r, _)| r.as_ref()), start, end, at);
                 let session_count = selected.len();
-                let (chart_rows, sessions) = build_chart_rows(
+                let (chart_rows, mut sessions) = build_chart_rows(
                     &selected,
                     from,
                     to,
@@ -1383,8 +1383,18 @@ impl Engine {
                         .unwrap_or("process"),
                     at,
                 );
+                // Only resolve tooltip metadata for sessions referenced by visible merged segments.
+                for session in &mut sessions {
+                    if let Some(row) = session["id"]
+                        .as_str()
+                        .and_then(|id| self.rows.get(id))
+                        .cloned()
+                    {
+                        session["manualSubject"] = json!(self.resolve(&row).subject);
+                    }
+                }
                 Ok(
-                    json!({"dates":(0..=(to-from).num_days()).map(|i|(from+Duration::days(i)).to_string()).collect::<Vec<_>>(),"summary":{"totalSeconds":ticks as f64/TICKS_SECOND as f64,"sessionCount":session_count,"totalSessionCount":total_count,"runningCount":running},"daily":daily.into_iter().map(|(date,ticks)|json!({"date":date,"seconds":ticks as f64/TICKS_SECOND as f64})).collect::<Vec<_>>(),"chartRows":chart_rows,"sessions":sessions,"mergeMode":query.get("mergeMode").map(String::as_str).unwrap_or("process"),"subject":query.get("subject"),"dataVersion":self.version}),
+                    json!({"formatVersion":2,"dates":(0..=(to-from).num_days()).map(|i|(from+Duration::days(i)).to_string()).collect::<Vec<_>>(),"summary":{"totalSeconds":ticks as f64/TICKS_SECOND as f64,"sessionCount":session_count,"totalSessionCount":total_count,"runningCount":running},"daily":daily.into_iter().map(|(date,ticks)|json!({"date":date,"seconds":ticks as f64/TICKS_SECOND as f64})).collect::<Vec<_>>(),"chartRows":chart_rows,"sessions":sessions,"mergeMode":query.get("mergeMode").map(String::as_str).unwrap_or("process"),"subject":query.get("subject"),"dataVersion":self.version}),
                 )
             }
             _ => Err("Unknown statistics route".to_owned()),

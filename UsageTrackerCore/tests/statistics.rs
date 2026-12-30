@@ -311,6 +311,7 @@ fn chart_merging_is_backend_owned_and_retains_all_three_modes() {
             data["chartRows"][0]["segments"].as_array().unwrap().len(),
             count
         );
+        assert_eq!(data["formatVersion"], 2);
         assert_eq!(data["summary"]["sessionCount"], 2);
         assert_eq!(data["chartRows"][0]["segments"][0]["sessionId"], "a");
         assert!(data["chartRows"][0]["segments"][0]["session"].is_null());
@@ -321,11 +322,15 @@ fn chart_merging_is_backend_owned_and_retains_all_three_modes() {
             .map(|segment| segment["sessionId"].as_str().unwrap())
             .collect::<std::collections::HashSet<_>>();
         assert_eq!(data["sessions"].as_array().unwrap().len(), referenced.len());
-        assert!(data["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|session| session["id"] == "a" && session["windowTitle"] == "学习"));
+        assert!(
+            data["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|session| session["id"] == "a"
+                    && session["windowTitle"] == "学习"
+                    && session["manualSubject"] == "学习")
+        );
         assert!(data["sessions"][0]["startTime"].is_null());
         assert!(data["sessions"][0]["parallelActivities"].is_null());
     }

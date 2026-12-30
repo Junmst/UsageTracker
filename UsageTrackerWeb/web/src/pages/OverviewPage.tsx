@@ -6,6 +6,7 @@ import SubjectFilterMenu from '../components/SubjectFilterMenu';
 import { api } from '../lib/api';
 import type { BucketStat, DailyPoint, Overview, RangeSummary, SubjectDefinition } from '../lib/api';
 import { useDataChange } from '../lib/events';
+import { usePageActive } from '../lib/pageActivity';
 import { formatDateKey, formatDurationShort, formatHoursMinutes, parseDateKey } from '../lib/format';
 import type { ThemeController } from '../theme';
 
@@ -19,7 +20,10 @@ interface Props {
 }
 
 export default function OverviewPage({ date, theme, overviewRange, onOverviewRangeChange, subjects, refreshToken }: Props) {
+  const pageActive = usePageActive();
   const [overview, setOverview] = useState<Overview | null>(null);
+  const [overviewError, setOverviewError] = useState('');
+  const [loadRequest, setLoadRequest] = useState(0);
   const [initialLoading, setInitialLoading] = useState(true);
   const [subjectFilter, setSubjectFilter] = useState<string | null>(null);
   const [daily, setDaily] = useState<DailyPoint[]>([]);
@@ -97,30 +101,39 @@ export default function OverviewPage({ date, theme, overviewRange, onOverviewRan
   useDataChange(() => setAutoReloadToken((value) => value + 1));
 
   useEffect(() => {
+    if (!pageActive) return;
     const timer = window.setInterval(() => setClockNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [pageActive]);
+
+  useEffect(() => {
+    if (pageActive) return;
+    setCalendarOpen(false);
+    setCalendarMounted(false);
+    setRangeOpen(false);
+    setRangeMounted(false);
+  }, [pageActive]);
 
   useEffect(() => {
     setRangeResult(overviewRange);
   }, [overviewRange]);
 
   useEffect(() => {
-    if (!overviewRange || overviewRange.from === overviewRange.to || subjectFilter === null) return;
+    if (!pageActive || !overviewRange) return;
     let cancelled = false;
     void api.rangeSummary(overviewRange.from, overviewRange.to, subjectFilter)
       .then((range) => {
         if (cancelled) return;
         setRangeResult(range);
-        onOverviewRangeChange(range);
       })
       .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [subjectFilter, overviewRange?.from, overviewRange?.to, autoReloadToken]);
+  }, [pageActive, subjectFilter, overviewRange?.from, overviewRange?.to, autoReloadToken]);
 
   useEffect(() => {
+    if (!pageActive) return;
     let cancelled = false;
     const loadActive = () => {
       void api.active(subjectFilter, true)
@@ -136,9 +149,10 @@ export default function OverviewPage({ date, theme, overviewRange, onOverviewRan
       cancelled = true;
       window.clearInterval(activeTimer);
     };
-  }, [subjectFilter]);
+  }, [pageActive, subjectFilter]);
 
   useEffect(() => {
+    if (!pageActive) return;
     let cancelled = false;
     // 仅分类筛选真正变化才显示“切换分类”加载态；初次进入、翻日期、SSE 自动刷新不显示
     const filterChanged = prevSubjectFilterRef.current !== subjectFilter;
@@ -153,10 +167,15 @@ export default function OverviewPage({ date, theme, overviewRange, onOverviewRan
         .then(([o, d, processRanking]) => {
           if (cancelled) return;
           setOverview(o);
+          setOverviewError('');
           setDaily(d);
           setTop(processRanking.slice(0, 10));
         })
-        .catch(() => undefined)
+        .catch((error) => {
+          if (!cancelled) {
+            setOverviewError(error instanceof Error ? `总览统计读取失败：${error.message}` : '总览统计读取失败，请重试。');
+          }
+        })
         .finally(() => {
           if (!cancelled) setInitialLoading(false);
           if (!cancelled && filterChanged) setSwitching(false);
@@ -168,9 +187,10 @@ export default function OverviewPage({ date, theme, overviewRange, onOverviewRan
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [date, subjectFilter, refreshToken, autoReloadToken]);
+  }, [pageActive, date, subjectFilter, refreshToken, autoReloadToken]);
 
   useEffect(() => {
+    if (!pageActive) return;
     let cancelled = false;
     void api.ranking(date, 'title', 10, subjectFilter)
       .then((items) => {
@@ -183,7 +203,7 @@ export default function OverviewPage({ date, theme, overviewRange, onOverviewRan
     return () => {
       cancelled = true;
     };
-  }, [date, subjectFilter, refreshToken, autoReloadToken]);
+  }, [pageActive, date, subjectFilter, refreshToken, autoReloadToken, loadRequest]);
 
   const fallbackOverview: Overview = {
     date,
@@ -291,6 +311,7 @@ export default function OverviewPage({ date, theme, overviewRange, onOverviewRan
   return (
     <LoadingTransition loading={initialLoading} className="overview-loading-transition">
     <div className="page overview-page">
+      {overviewError && <div className="panel page-error-state" role="alert">{overviewError}<button className="toolbar-button" onClick={() => setLoadRequest((value) => value + 1)}>重试总览</button></div>}
       <div className="page-header overview-page-header">
         <div>
           <div className="page-kicker">TIME INSIGHT · DAILY BRIEF</div>

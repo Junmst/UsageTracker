@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatDateKey, formatDateLabel, parseDateKey } from '../lib/format';
+import { usePageActive } from '../lib/pageActivity';
 
 interface Props {
   value: string;
@@ -19,6 +20,7 @@ function shiftMonth(date: Date, offset: number): Date {
 }
 
 export default function DatePickerPopover({ value, onChange, disabled = false, align = 'left' }: Props) {
+  const pageActive = usePageActive();
   const [mounted, setMounted] = useState(false);
   const [open, setOpen] = useState(false);
   const [visibleMonth, setVisibleMonth] = useState(() => startOfMonth(parseDateKey(value)));
@@ -44,7 +46,7 @@ export default function DatePickerPopover({ value, onChange, disabled = false, a
   };
 
   const openPicker = () => {
-    if (disabled) return;
+    if (disabled || !pageActive) return;
     cancelClose();
     setVisibleMonth(startOfMonth(parseDateKey(value)));
     setMounted(true);
@@ -59,15 +61,16 @@ export default function DatePickerPopover({ value, onChange, disabled = false, a
   }, []);
 
   useEffect(() => {
+    if (!pageActive) { close(); return; }
     const onClosePopovers = () => {
       if (open) close();
     };
     window.addEventListener('shiji:close-popovers', onClosePopovers);
     return () => window.removeEventListener('shiji:close-popovers', onClosePopovers);
-  }, [open]);
+  }, [pageActive, open]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!pageActive || !open) return;
     const onPointerDown = (event: PointerEvent) => {
       if (rootRef.current && !rootRef.current.contains(event.target as Node)) close(true);
     };
@@ -80,7 +83,7 @@ export default function DatePickerPopover({ value, onChange, disabled = false, a
       document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [open]);
+  }, [pageActive, open]);
 
   const days = useMemo(() => {
     const monthStart = startOfMonth(visibleMonth);

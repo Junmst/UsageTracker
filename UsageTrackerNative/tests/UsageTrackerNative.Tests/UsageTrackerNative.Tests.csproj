@@ -22,6 +22,8 @@
     <Compile Include="..\..\..\UsageTrackerWeb\backend\ReadOnlyStore.Snapshot.cs" Link="Shared\ReadOnlyStore.Snapshot.cs" />
     <Compile Include="..\..\..\UsageTrackerWeb\backend\Models.cs" Link="Shared\Models.cs" />
     <Compile Include="..\..\..\UsageTrackerWeb\backend\SettingsReader.cs" Link="Shared\SettingsReader.cs" />
+    <Compile Include="..\..\..\UsageTrackerWeb\backend\WebDiagnostics.cs" Link="Shared\WebDiagnostics.cs" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Compile Include="..\..\src\UsageTrackerNative\UsageTimeRange.cs" Link="Shared\UsageTimeRange.cs" />
     <Compile Include="..\..\src\UsageTrackerNative\ClassificationModels.cs" Link="Shared\ClassificationModels.cs" />
     <Compile Include="..\..\src\UsageTrackerNative\SearchExpressionMatcher.cs" Link="Shared\SearchExpressionMatcher.cs" />

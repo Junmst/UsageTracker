@@ -1,5 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { invalidateResponseCache } from './api';
+import { usePageActive } from './pageActivity';
+import { reportClientIssue } from './diagnostics';
 
 // 后台数据变更事件总线：全局只开一条 SSE 连接，浏览器原生自动重连。
 // settings —— 配置/分类变化（手动分类、关键词重匹配、规则、热键、空闲时长、区间）
@@ -24,8 +26,8 @@ export function connectDataEvents(): void {
     listeners.forEach((listener) => {
       try {
         listener(type);
-      } catch {
-        // 单个页面回调异常不影响其他页面
+      } catch (error) {
+        reportClientIssue('data-event', error);
       }
     });
   };
@@ -50,12 +52,13 @@ export function useDataChange(
   enabled = true,
   types: DataEventType[] = ['settings', 'data']
 ): void {
+  const active = usePageActive();
   const callbackRef = useRef(callback);
   callbackRef.current = callback;
   const typesKey = types.join(',');
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !active) return;
     const accepted = new Set(typesKey.split(','));
     const listener: Listener = (type) => {
       if (accepted.has(type)) callbackRef.current();
@@ -64,5 +67,5 @@ export function useDataChange(
     return () => {
       listeners.delete(listener);
     };
-  }, [enabled, typesKey]);
+  }, [enabled, active, typesKey]);
 }

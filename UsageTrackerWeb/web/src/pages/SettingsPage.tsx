@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import type { AgentStatus, LauncherConfig, Meta, SubjectDefinition, TransferPreview } from '../lib/api';
 import { useDataChange } from '../lib/events';
+import { usePageActive } from '../lib/pageActivity';
 import type { ThemeController } from '../theme';
 import type { DistributionMergeMode } from '../components/TimeDistribution';
 import { HotkeyInput } from '../components/HotkeyInput';
@@ -52,6 +53,7 @@ export default function SettingsPage({
   distributionMergeMode,
   onDistributionMergeModeChange,
 }: Props) {
+  const pageActive = usePageActive();
   const [meta, setMeta] = useState<Meta | null>(null);
   const [mode, setMode] = useState<'dark' | 'light' | 'system'>(theme.mode);
   const [initialPickerCoordinates] = useState(() => getAccentPickerCoordinates(theme.accent));
@@ -96,6 +98,11 @@ export default function SettingsPage({
   }, [theme.accent]);
 
   useEffect(() => {
+    if (!pageActive) {
+      if (compactSaveTimerRef.current !== null) window.clearTimeout(compactSaveTimerRef.current);
+      compactSaveTimerRef.current = null;
+      return;
+    }
     const refreshMetaSettings = () => {
       void api.meta().then(setMeta).catch(() => undefined);
       void api.settings().then((snapshot) => {
@@ -114,7 +121,7 @@ export default function SettingsPage({
       window.clearInterval(timer);
       if (compactSaveTimerRef.current !== null) window.clearTimeout(compactSaveTimerRef.current);
     };
-  }, []);
+  }, [pageActive]);
 
   // 后台配置/数据变化（空闲时长、记录数、库大小等）自动更新，无需手动刷新
   useDataChange(() => {
@@ -125,7 +132,7 @@ export default function SettingsPage({
       setIdleTimeoutInput(String(value));
       applyCompactOpacityFromServer(snapshot.compactWindowOpacity);
     }).catch(() => undefined);
-  });
+  }, pageActive);
 
   // 小窗背景透明度：拖动时本地即时显示、停止操作 250ms 后持久化到 settings.json；
   // 拖动期间不接受服务端回推，避免滑块被回读值抢回。

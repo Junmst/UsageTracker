@@ -6,11 +6,13 @@ import SubjectBadge from '../components/SubjectBadge';
 import { api, invalidateResponseCache } from '../lib/api';
 import type { SessionDto, SubjectDefinition } from '../lib/api';
 import { useDataChange } from '../lib/events';
+import { usePageActive } from '../lib/pageActivity';
 import { formatDurationShort, formatHoursMinutes, formatDateKey, getTimeDistributionDate } from '../lib/format';
 
 const PAGE_SIZE = 50;
 
 export default function SessionsPage() {
+  const active = usePageActive();
   const [titleKeyword, setTitleKeyword] = useState('');
   const [titleQuery, setTitleQuery] = useState('');
   const [subjectKeyword, setSubjectKeyword] = useState('');
@@ -85,6 +87,7 @@ export default function SessionsPage() {
   }, []);
 
   useEffect(() => {
+    if (!active) return;
     let cancelled = false;
     let version = '';
     let requestSequence = 0;
@@ -102,8 +105,8 @@ export default function SessionsPage() {
           date: selectedDate,
           allHistory,
           subjectQuery,
-          rangeFrom: sessionRange?.from,
-          rangeTo: sessionRange?.to,
+          rangeFrom: allHistory ? undefined : sessionRange?.from,
+          rangeTo: allHistory ? undefined : sessionRange?.to,
         };
         const result = await api.search(titleQuery, skip, PAGE_SIZE, true, searchOptions);
         if (cancelled || sequence !== requestSequence) return;
@@ -143,7 +146,7 @@ export default function SessionsPage() {
       window.clearInterval(timer);
       window.removeEventListener('focus', onFocus);
     };
-  }, [titleQuery, subjectQuery, skip, selectedDate, allHistory, sessionRange]);
+  }, [active, titleQuery, subjectQuery, skip, selectedDate, allHistory, sessionRange]);
 
   // FLIP：新记录在顶部渐显滑入，其余行平滑下移；删除时剩余行平滑上移。
   // 翻页/搜索/切日期（id 集合整体替换）不做动画，避免长距离漂移。
@@ -457,6 +460,7 @@ export default function SessionsPage() {
   };
 
   useEffect(() => {
+    if (!active) { setContextMenu(null); return; }
     const closeMenu = () => setContextMenu(null);
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
@@ -493,7 +497,7 @@ export default function SessionsPage() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('click', closeMenu);
     };
-  }, [selectedId, selectedIdList.length, items]);
+  }, [active, selectedId, selectedIdList.length, items]);
 
   useEffect(() => {
     const onWindowPointerUp = () => {

@@ -3,6 +3,7 @@ import LoadingTransition from '../components/LoadingTransition';
 import { api } from '../lib/api';
 import type { BucketStat, SubjectNodeDto, StatisticsSummary } from '../lib/api';
 import { useDataChange } from '../lib/events';
+import { usePageActive } from '../lib/pageActivity';
 import { formatHoursMinutes } from '../lib/format';
 import type { ThemeController } from '../theme';
 
@@ -103,6 +104,8 @@ function SubjectNodeCard({
 }
 
 export default function StatsPage({ kind, date, theme }: Props) {
+  const active = usePageActive();
+  const [loadError, setLoadError] = useState('');
   const [rows, setRows] = useState<BucketStat[]>([]);
   const [tree, setTree] = useState<SubjectNodeDto[]>([]);
   const [summary, setSummary] = useState<StatisticsSummary | null>(null);
@@ -111,25 +114,27 @@ export default function StatsPage({ kind, date, theme }: Props) {
   const [autoReloadToken, setAutoReloadToken] = useState(0);
 
   // 后台数据/分类变化即局部自动刷新（分类统计尤其依赖关键词/手动分类的落盘变化）
-  useDataChange(() => setAutoReloadToken((value) => value + 1));
+  useDataChange(() => setAutoReloadToken((value) => value + 1), active);
 
   useEffect(() => {
+    if (!active) return;
     let cancelled = false;
     api.statsSummary(date, kind)
       .then((result) => {
         if (cancelled) return;
+        setLoadError('');
         setSummary(result);
         setRows(result.rows);
         setTree(result.tree);
         setLoading(false);
       })
       .catch(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) { setLoadError('统计读取失败，请重试。'); setLoading(false); }
       });
     return () => {
       cancelled = true;
     };
-  }, [kind, date, autoReloadToken]);
+  }, [active, kind, date, autoReloadToken]);
 
   // 条形与排名按“前台 + 后台并行”总活跃时长归一；顶部总使用时长仍只统计前台 seconds
   const maxSeconds = useMemo(() => Math.max(1, ...rows.map((x) => x.seconds + (x.parallelSeconds ?? 0))), [rows]);
@@ -151,7 +156,8 @@ export default function StatsPage({ kind, date, theme }: Props) {
 
   return (
     <div className="page">
-      <div className="insight-strip">
+      {loadError && <div className="panel page-error-state" role="alert">{loadError}<button className="toolbar-button" onClick={() => setAutoReloadToken((value) => value + 1)}>重试</button></div>}
+      {(!loadError || summary) && <div className="insight-strip">
         <div className="insight-item">
           <span className="insight-label">统计范围</span>
           <strong>{badge}</strong>
@@ -167,7 +173,7 @@ export default function StatsPage({ kind, date, theme }: Props) {
           <strong>{itemCount.toLocaleString()}</strong>
           <span className="insight-note">会话记录</span>
         </div>
-      </div>
+      </div>}
 
       <LoadingTransition loading={loading} className="stats-loading-transition">
         {kind === 'process' ? (

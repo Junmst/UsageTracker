@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { usePageActive } from '../lib/pageActivity';
 import type { SubjectDefinition } from '../lib/api';
 
 interface Props {
@@ -12,6 +13,7 @@ export default function SubjectFilterMenu({ subjects, value, onChange, emptyLabe
   const [collapsedMajors, setCollapsedMajors] = useState<Set<string>>(new Set());
   const [collapsedParents, setCollapsedParents] = useState<Set<string>>(new Set());
   const [menuOpen, setMenuOpen] = useState(false);
+  const pageActive = usePageActive();
   const [menuMounted, setMenuMounted] = useState(false);
   const collapseDefaultsInitializedRef = useRef(false);
   const menuCloseTimerRef = useRef<number | null>(null);
@@ -45,13 +47,18 @@ export default function SubjectFilterMenu({ subjects, value, onChange, emptyLabe
   }, []);
 
   useEffect(() => {
+    if (!pageActive) {
+      setMenuOpen(false);
+      setMenuMounted(false);
+      return;
+    }
     if (!menuOpen) return;
     const onPointerDown = (event: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(event.target as Node)) closeMenu();
     };
     document.addEventListener('mousedown', onPointerDown);
     return () => document.removeEventListener('mousedown', onPointerDown);
-  }, [menuOpen]);
+  }, [pageActive, menuOpen]);
 
   useEffect(() => {
     if (collapseDefaultsInitializedRef.current || subjects.length === 0) return;

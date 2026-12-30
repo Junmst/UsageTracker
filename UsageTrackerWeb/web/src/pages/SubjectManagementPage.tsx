@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { api, type SubjectDefinition, type SubjectDeleteBehavior, type SubjectDeletePreview, type SubjectManagementSnapshot } from '../lib/api';
 import { useDataChange } from '../lib/events';
+import { usePageActive } from '../lib/pageActivity';
 
 interface Props {
   settings: SubjectManagementSnapshot | null;
@@ -31,6 +32,7 @@ const emptySet = () => new Set<string>();
 const UNDO_TEXT: CommandText = { pending: '正在撤销…', success: '撤销完成', fail: '撤销失败' };
 
 export default function SubjectManagementPage({ settings, onChanged }: Props) {
+  const pageActive = usePageActive();
   const [majorName, setMajorName] = useState('');
   const [parentName, setParentName] = useState('');
   const [childName, setChildName] = useState('');
@@ -59,7 +61,7 @@ export default function SubjectManagementPage({ settings, onChanged }: Props) {
   const deleteMenuRef = useRef<HTMLDivElement>(null);
 
   // 配置在后台被修改（右键分类、其他看板操作等）时自动同步本页，无需手动刷新
-  useDataChange(() => onChanged(), true, ['settings']);
+  useDataChange(() => onChanged(), pageActive, ['settings']);
 
   const definitions = settings?.subjectDefinitions ?? [];
   const major = definitions.find((item) => item.name === majorName) ?? definitions[0];
@@ -111,7 +113,16 @@ export default function SubjectManagementPage({ settings, onChanged }: Props) {
   }, []);
 
   useEffect(() => {
-    if (!deleteMenuOpen) return;
+    if (!pageActive && deleteDialog) {
+      setDeleteDialog(null);
+      setDeleteMenuOpen(false);
+      setDeleteMenuMounted(false);
+      setContextMenu(null);
+    }
+  }, [pageActive, deleteDialog]);
+
+  useEffect(() => {
+    if (!pageActive || !deleteMenuOpen) return;
     const onPointerDown = (event: MouseEvent) => {
       if (deleteMenuRef.current && !deleteMenuRef.current.contains(event.target as Node)) closeDeleteMenu();
     };
@@ -124,9 +135,10 @@ export default function SubjectManagementPage({ settings, onChanged }: Props) {
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [deleteMenuOpen]);
+  }, [pageActive, deleteMenuOpen]);
 
   useEffect(() => {
+    if (!pageActive) { setContextMenu(null); return; }
     const close = () => setContextMenu(null);
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
@@ -152,7 +164,7 @@ export default function SubjectManagementPage({ settings, onChanged }: Props) {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('click', close);
     };
-  });
+  }, [pageActive, selectedMajors, selectedParents, selectedChildren, selectedRules, selectedProcesses, settings]);
 
   const notify = (text: string, kind: StatusKind = 'info') => {
     setStatus(text);

@@ -63,6 +63,7 @@ internal sealed class RustStatisticsHost(string dataDirectory, int port) : IDisp
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { return Results.StatusCode(499); }
         catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or TimeoutException or OperationCanceledException)
         {
+            WebDiagnostics.Write("rust.forward", "host", ex.Message, ex.StackTrace ?? "");
             return Results.Problem("Rust 统计服务暂不可用，请重试；没有将失败当成零统计。", statusCode: (int)HttpStatusCode.ServiceUnavailable);
         }
     }

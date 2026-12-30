@@ -40,6 +40,27 @@ builder.WebHost.ConfigureKestrel(options =>
 });
 
 var app = builder.Build();
+WebDiagnostics.Initialize(dataDirectory);
+app.Use(async (context, next) =>
+{
+    try { await next(context); }
+    catch (Exception error) when (!context.RequestAborted.IsCancellationRequested)
+    {
+        WebDiagnostics.Write("host.request", "host", error.Message, error.StackTrace ?? "");
+        throw;
+    }
+});
+app.MapGet("/api/diagnostics", (HttpContext context) => IsLocalWebRequest(context.Request, port)
+    ? Results.Json(WebDiagnostics.Snapshot()) : Results.StatusCode(403));
+app.MapPost("/api/client-errors", async (HttpContext context) =>
+{
+    if (!IsLocalWebRequest(context.Request, port) || !context.Request.HasJsonContentType())
+        return Results.StatusCode(403);
+    var origin = context.Request.Headers.Origin.ToString();
+    if (!string.IsNullOrEmpty(origin) && (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)
+        || uri.Host != context.Request.Host.Host || uri.Port != port)) return Results.StatusCode(403);
+    return await WebDiagnostics.Receive(context);
+});
 using var rustStatistics = new RustStatisticsHost(dataDirectory, port + 1);
 app.MapGet("/api/stats/{**route}", async (HttpContext context) =>
 {

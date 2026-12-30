@@ -1,5 +1,7 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import Sidebar from './components/Sidebar';
+import PageErrorBoundary from './components/PageErrorBoundary';
+import { PageActivityContext } from './lib/pageActivity';
 import { LoadingFallback } from './components/LoadingTransition';
 import DatePickerPopover from './components/DatePickerPopover';
 import DistributionPage from './pages/DistributionPage';
@@ -20,12 +22,22 @@ const TaskListPage = lazy(() => import('./pages/TaskListPage'));
 
 export default function App() {
   const [page, setPage] = useState('overview');
+  const [pageTransitioning, setPageTransitioning] = useState(false);
+  const contentRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    document.documentElement.dataset.activePage = page;
+    if (pageTransitioning) window.dispatchEvent(new CustomEvent('shiji:close-popovers'));
+  }, [page, pageTransitioning]);
+  useEffect(() => () => {
+    if (pageTransitionTimerRef.current !== null) window.clearTimeout(pageTransitionTimerRef.current);
+  }, []);
   const [mountedPages, setMountedPages] = useState(() => new Set(['overview']));
   const [date, setDate] = useState(() => formatDateKey(getTimeDistributionDate(new Date())));
   const [settings, setSettings] = useState<SettingsSnapshot | null>(null);
   const [subjectManagement, setSubjectManagement] = useState<SubjectManagementSnapshot | null>(null);
   const [overviewRange, setOverviewRange] = useState<RangeSummary | null>(null);
   const [overviewRefreshToken, setOverviewRefreshToken] = useState(0);
+  const pageTransitionTimerRef = useRef<number | null>(null);
   const [distributionMergeMode, setDistributionMergeMode] = useState<DistributionMergeMode>(() =>
     (localStorage.getItem('shiji-distribution-merge-mode') as DistributionMergeMode | null) ?? 'process'
   );
@@ -94,7 +106,15 @@ export default function App() {
   const showOverviewDatePicker = page === 'overview';
   const showStatsDatePicker = page === 'process' || page === 'subject';
   const selectPage = (nextPage: string) => {
+    if (nextPage === page) return;
+    setPageTransitioning(true);
     setPage(nextPage);
+    if (pageTransitionTimerRef.current !== null) window.clearTimeout(pageTransitionTimerRef.current);
+    pageTransitionTimerRef.current = window.setTimeout(() => {
+      contentRef.current?.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+      setPageTransitioning(false);
+      pageTransitionTimerRef.current = null;
+    }, 520);
     setMountedPages((current) => {
       if (current.has(nextPage)) return current;
       const next = new Set(current);
@@ -110,7 +130,9 @@ export default function App() {
         className={`page-view${page === key ? ' page-view-active' : ''}`}
         style={{ display: page === key ? undefined : 'none' }}
       >
-        {content}
+        <PageActivityContext.Provider value={page === key && !pageTransitioning}>
+          <PageErrorBoundary page={key}>{content}</PageErrorBoundary>
+        </PageActivityContext.Provider>
       </div>
     );
   };
@@ -119,7 +141,7 @@ export default function App() {
     <div className="app-root">
       <div className="shell">
         <Sidebar active={page} onSelect={selectPage} />
-        <main className={`content${page === 'distribution' ? ' content-fixed' : ''}`}>
+        <main ref={contentRef} className={`content${page === 'distribution' ? ' content-fixed' : ''}`}>
         <div className="page-transition-layer">
         {showOverviewDatePicker && (
           <div className="content-toolbar overview-global-toolbar">

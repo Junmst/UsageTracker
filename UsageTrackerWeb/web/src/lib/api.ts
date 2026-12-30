@@ -1,3 +1,5 @@
+import { assertDistributionResponse, DISTRIBUTION_FORMAT_VERSION } from './distributionData';
+
 export interface SessionDto {
   id: string;
   processName: string;
@@ -79,6 +81,7 @@ export interface DistributionChartRow {
 }
 
 export interface DistributionResponse {
+  formatVersion: number;
   dates: string[];
   sessions: DistributionSessionInfo[];
   summary: { totalSeconds: number; sessionCount: number; totalSessionCount: number; runningCount: number };
@@ -208,11 +211,15 @@ export interface TransferExportResult {
 
 
 const responseCache = new Map<string, { value: unknown; expiresAt: number }>();
-const pendingRequests = new Map<string, Promise<unknown>>();
+type PendingRequest = { generation: number; promise: Promise<unknown> };
+const pendingRequests = new Map<string, PendingRequest>();
+let cacheGeneration = 0;
 
-// 后台数据/配置变更后清空 GET 缓存，保证随后的自动刷新拿到最新数据而不是 15 秒内的旧响应
+// 后台数据/配置变更后清空 GET 缓存，并让旧的 in-flight 响应失去写回资格。
 export function invalidateResponseCache(): void {
+  cacheGeneration += 1;
   responseCache.clear();
+  pendingRequests.clear();
 }
 
 // 清理已废弃的磁盘缓存库（看板关闭=后台常驻后不再需要，打开页面即自动清除旧版本残留）
@@ -225,23 +232,32 @@ async function get<T>(url: string, ttlMs = 15_000, forceRefresh = false): Promis
   }
 
   const pending = pendingRequests.get(url);
-  if (pending) {
-    return pending as Promise<T>;
+  // A forced refresh must not attach to an older request that was already in flight.
+  if (pending && !forceRefresh) {
+    return pending.promise as Promise<T>;
   }
 
-  const request = fetch(url)
+  const generation = cacheGeneration;
+  let request: Promise<T>;
+  request = fetch(url)
     .then(async (response) => {
       if (!response.ok) {
         throw new Error(`请求失败 ${response.status}：${url}`);
       }
       const value = (await response.json()) as T;
-      responseCache.set(url, { value, expiresAt: Date.now() + ttlMs });
+      const current = pendingRequests.get(url)?.promise === request;
+      if (current && generation === cacheGeneration) {
+        responseCache.set(url, { value, expiresAt: Date.now() + ttlMs });
+      }
       return value;
     })
     .finally(() => {
-      pendingRequests.delete(url);
+      // Do not let an obsolete request delete or overwrite a newer request entry.
+      if (pendingRequests.get(url)?.promise === request) {
+        pendingRequests.delete(url);
+      }
     });
-  pendingRequests.set(url, request);
+  pendingRequests.set(url, { generation, promise: request });
   return request;
 }
 
@@ -276,12 +292,15 @@ export const api = {
     get<RangeSummary>(`/api/stats/range-summary?${new URLSearchParams({ from, to, ...(subject ? { subject } : {}) })}`, 15_000, forceRefresh),
   ranking: (date: string, type: 'process' | 'subject' | 'title', top = 12, subject?: string | null, forceRefresh = false) =>
     get<BucketStat[]>(`/api/stats/ranking?${new URLSearchParams({ date, type, top: String(top), ...(subject ? { subject } : {}) })}`, 15_000, forceRefresh),
-  distribution: (from?: string, to?: string, forceRefresh = false, subject?: string | null, mergeMode = 'process') =>
-    get<DistributionResponse>(
-      `/api/stats/distribution?${new URLSearchParams({ ...(from ? { from, to: to ?? from } : {}), ...(subject ? { subject } : {}), mergeMode })}`,
+  distribution: async (from?: string, to?: string, forceRefresh = false, subject?: string | null, mergeMode = 'process') => {
+    const result = await get<unknown>(
+      `/api/stats/distribution?${new URLSearchParams({ ...(from ? { from, to: to ?? from } : {}), ...(subject ? { subject } : {}), mergeMode, formatVersion: String(DISTRIBUTION_FORMAT_VERSION) })}`,
       15_000,
       forceRefresh
-    ),
+    );
+    assertDistributionResponse(result);
+    return result;
+  },
   statsSummary: (date: string, kind: 'process' | 'subject') =>
     get<StatisticsSummary>(`/api/stats/stats-summary?${new URLSearchParams({ date, kind })}`),
   subjectTree: (date: string) => get<SubjectNodeDto[]>(`/api/stats/subject-tree?date=${date}`),
