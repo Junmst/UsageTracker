@@ -65,19 +65,27 @@ export interface Meta {
   earliestDate?: string | null;
 }
 
+export interface DistributionSessionInfo {
+  id: string;
+  processName: string;
+  windowTitle: string;
+  manualSubject?: string | null;
+}
+
 export interface DistributionChartRow {
   date: string;
   seconds: number;
-  segments: { session: SessionDto; startMin: number; endMin: number }[];
+  segments: { sessionId: string; startMin: number; endMin: number }[];
 }
 
 export interface DistributionResponse {
   dates: string[];
-  sessions: SessionDto[];
+  sessions: DistributionSessionInfo[];
   summary: { totalSeconds: number; sessionCount: number; totalSessionCount: number; runningCount: number };
   daily: DailyPoint[];
   chartRows: DistributionChartRow[];
   mergeMode: string;
+  subject?: string | null;
   dataVersion?: number;
 }
 

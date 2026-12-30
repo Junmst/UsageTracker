@@ -20,22 +20,33 @@ function isSameDistributionData(
   previous: DistributionResponse | null,
   next: DistributionResponse
 ): boolean {
-  if (!previous || previous.mergeMode !== next.mergeMode || previous.dataVersion !== next.dataVersion || previous.dates.length !== next.dates.length ||
-      previous.sessions.length !== next.sessions.length ||
+  if (!previous || previous.mergeMode !== next.mergeMode || previous.subject !== next.subject ||
+      previous.dataVersion !== next.dataVersion || previous.dates.length !== next.dates.length ||
+      previous.sessions.length !== next.sessions.length || previous.chartRows.length !== next.chartRows.length ||
       previous.summary.totalSeconds !== next.summary.totalSeconds ||
+      previous.summary.sessionCount !== next.summary.sessionCount ||
       previous.summary.totalSessionCount !== next.summary.totalSessionCount ||
       previous.summary.runningCount !== next.summary.runningCount) return false;
   if (previous.dates.some((date, index) => date !== next.dates[index])) return false;
-
   for (let index = 0; index < next.sessions.length; index++) {
     const oldSession = previous.sessions[index];
     const newSession = next.sessions[index];
-    if (!oldSession || !newSession || !oldSession.endTime || !newSession.endTime ||
-        oldSession.id !== newSession.id || oldSession.processName !== newSession.processName ||
+    if (!oldSession || !newSession || oldSession.id !== newSession.id ||
+        oldSession.processName !== newSession.processName ||
         oldSession.windowTitle !== newSession.windowTitle ||
-        oldSession.manualSubject !== newSession.manualSubject ||
-        oldSession.startTime !== newSession.startTime || oldSession.endTime !== newSession.endTime) {
-      return false;
+        oldSession.manualSubject !== newSession.manualSubject) return false;
+  }
+
+  for (let rowIndex = 0; rowIndex < next.chartRows.length; rowIndex++) {
+    const oldRow = previous.chartRows[rowIndex];
+    const newRow = next.chartRows[rowIndex];
+    if (oldRow.date !== newRow.date || oldRow.seconds !== newRow.seconds ||
+        oldRow.segments.length !== newRow.segments.length) return false;
+    for (let segmentIndex = 0; segmentIndex < newRow.segments.length; segmentIndex++) {
+      const oldSegment = oldRow.segments[segmentIndex];
+      const newSegment = newRow.segments[segmentIndex];
+      if (oldSegment.startMin !== newSegment.startMin || oldSegment.endMin !== newSegment.endMin ||
+          oldSegment.sessionId !== newSegment.sessionId) return false;
     }
   }
   return true;
@@ -429,6 +440,7 @@ export default function DistributionPage({ active, theme, subjects, mergeMode }:
             active={active}
             dates={data.dates}
             chartRows={data.chartRows}
+            sessions={data.sessions}
             theme={distributionTheme}
             height="100%"
           />

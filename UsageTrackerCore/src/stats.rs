@@ -1372,20 +1372,9 @@ impl Engine {
                     .sum::<i64>();
                 let running = selected.iter().filter(|(r, _)| r.end.is_none()).count();
                 let daily = daily_values(selected.iter().map(|(r, _)| r.as_ref()), start, end, at);
-                let mut sessions = Vec::new();
-                for (row, _) in selected {
-                    let mut value =
-                        serde_json::to_value(row.as_ref()).map_err(|e| e.to_string())?;
-                    let resolution = self.resolve(&row);
-                    value["manualSubject"] = json!(resolution.subject);
-                    value["subjectSource"] = json!(resolution.source);
-                    value["durationSeconds"] =
-                        json!(overlap(&row, start, end, at) as f64 / TICKS_SECOND as f64);
-                    sessions.push(value);
-                }
-                sessions.sort_by(|a, b| a["startTime"].as_str().cmp(&b["startTime"].as_str()));
-                let chart_rows = build_chart_rows(
-                    &sessions,
+                let session_count = selected.len();
+                let (chart_rows, sessions) = build_chart_rows(
+                    &selected,
                     from,
                     to,
                     query
@@ -1393,9 +1382,9 @@ impl Engine {
                         .map(String::as_str)
                         .unwrap_or("process"),
                     at,
-                )?;
+                );
                 Ok(
-                    json!({"dates":(0..=(to-from).num_days()).map(|i|(from+Duration::days(i)).to_string()).collect::<Vec<_>>(),"summary":{"totalSeconds":ticks as f64/TICKS_SECOND as f64,"sessionCount":sessions.len(),"totalSessionCount":total_count,"runningCount":running},"daily":daily.into_iter().map(|(date,ticks)|json!({"date":date,"seconds":ticks as f64/TICKS_SECOND as f64})).collect::<Vec<_>>(),"chartRows":chart_rows,"mergeMode":query.get("mergeMode").map(String::as_str).unwrap_or("process"),"sessions":sessions,"dataVersion":self.version}),
+                    json!({"dates":(0..=(to-from).num_days()).map(|i|(from+Duration::days(i)).to_string()).collect::<Vec<_>>(),"summary":{"totalSeconds":ticks as f64/TICKS_SECOND as f64,"sessionCount":session_count,"totalSessionCount":total_count,"runningCount":running},"daily":daily.into_iter().map(|(date,ticks)|json!({"date":date,"seconds":ticks as f64/TICKS_SECOND as f64})).collect::<Vec<_>>(),"chartRows":chart_rows,"sessions":sessions,"mergeMode":query.get("mergeMode").map(String::as_str).unwrap_or("process"),"subject":query.get("subject"),"dataVersion":self.version}),
                 )
             }
             _ => Err("Unknown statistics route".to_owned()),
@@ -1403,70 +1392,91 @@ impl Engine {
     }
 }
 fn build_chart_rows(
-    sessions: &[Value],
+    sessions: &[(Arc<Row>, Resolution)],
     from: NaiveDate,
     to: NaiveDate,
     mode: &str,
     at: i64,
-) -> Result<Vec<Value>, String> {
-    let mut rows = Vec::new();
-    let mut session_segments = sessions
-        .iter()
-        .filter_map(|session| {
-            let begin = parse_time(
-                session["startTime"]
-                    .as_str()
-                    .ok_or("Missing startTime")
-                    .ok()?,
-            )
-            .ok()?;
-            let finish = session["endTime"]
-                .as_str()
-                .and_then(|value| parse_time(value).ok())
-                .unwrap_or(at);
-            Some((begin, finish, session))
-        })
-        .collect::<Vec<_>>();
-    session_segments.sort_by_key(|segment| segment.0);
-    for offset in 0..=(to - from).num_days() {
-        let date = from + Duration::days(offset);
-        let start = day_start(date);
-        let end = start + TICKS_DAY;
-        let mut segments: Vec<(i64, i64, Value)> = Vec::new();
-        let first = session_segments.partition_point(|segment| segment.1 <= start);
-        for (session_start, session_end, session) in session_segments.iter().skip(first) {
-            if *session_end <= start {
-                continue;
-            }
-            let begin = (*session_start).max(start);
-            let finish = (*session_end).min(end);
-            if begin >= end {
+) -> (Vec<Value>, Vec<Value>) {
+    let day_count = (to - from).num_days() as usize;
+    let range_start = day_start(from);
+    let range_end = day_start(to) + TICKS_DAY;
+    let mut buckets: Vec<Vec<(i64, i64, &Row, &Resolution)>> =
+        (0..=day_count).map(|_| Vec::new()).collect();
+
+    for (row, resolution) in sessions {
+        let mut cursor = row.start.max(range_start);
+        let stop = row.end.unwrap_or(at).min(range_end);
+        while cursor < stop {
+            let Some(stamp) = chrono::DateTime::from_timestamp(cursor.div_euclid(TICKS_SECOND), 0)
+            else {
+                break;
+            };
+            let date = (stamp.naive_utc() - Duration::hours(4)).date();
+            let offset = (date - from).num_days();
+            if offset < 0 || offset > day_count as i64 {
                 break;
             }
-            if finish > begin {
-                segments.push((begin, finish, (*session).clone()));
+            let finish = (day_start(date) + TICKS_DAY).min(stop);
+            if finish <= cursor {
+                break;
             }
+            buckets[offset as usize].push((cursor, finish, row.as_ref(), resolution));
+            cursor = finish;
         }
-        segments.sort_by_key(|s| s.0);
-        let mut merged: Vec<(i64, i64, Value)> = Vec::new();
-        for segment in segments {
-            let can_merge = mode != "exact"
-                && merged.last().is_some_and(|previous| {
-                    segment.0 <= previous.1 + 21 * TICKS_SECOND
-                        && (mode == "continuous"
-                            || previous.2["processName"] == segment.2["processName"])
-                });
-            if can_merge {
-                let last = merged.last_mut().unwrap();
-                last.1 = last.1.max(segment.1);
-            } else {
-                merged.push(segment);
-            }
-        }
-        let seconds = merged.iter().map(|s| s.1 - s.0).sum::<i64>() as f64 / TICKS_SECOND as f64;
-        rows.push(json!({"date":date.to_string(),"seconds":seconds,"segments":merged.into_iter().map(|(a,b,session)|json!({"session":session,"startMin":(a-start)as f64/(TICKS_SECOND*60)as f64,"endMin":(b-start)as f64/(TICKS_SECOND*60)as f64})).collect::<Vec<_>>()}));
     }
-    Ok(rows)
+
+    let mut referenced_sessions = HashSet::new();
+    let mut session_details = Vec::new();
+    let rows = buckets
+        .into_iter()
+        .enumerate()
+        .map(|(offset, mut segments)| {
+            let date = from + Duration::days(offset as i64);
+            let start = day_start(date);
+            segments.sort_by_key(|segment| segment.0);
+            let mut merged: Vec<(i64, i64, &Row, &Resolution)> = Vec::new();
+            for segment in segments {
+                let can_merge = mode != "exact"
+                    && merged.last().is_some_and(|previous| {
+                        segment.0 <= previous.1 + 21 * TICKS_SECOND
+                            && (mode == "continuous"
+                                || previous.2.process_name == segment.2.process_name)
+                    });
+                if can_merge {
+                    let last = merged.last_mut().unwrap();
+                    last.1 = last.1.max(segment.1);
+                } else {
+                    merged.push(segment);
+                }
+            }
+            let seconds = merged
+                .iter()
+                .map(|segment| segment.1 - segment.0)
+                .sum::<i64>() as f64
+                / TICKS_SECOND as f64;
+            let segments = merged
+                .into_iter()
+                .map(|(begin, finish, row, resolution)| {
+                    if referenced_sessions.insert(row.id.as_str()) {
+                        session_details.push(json!({
+                            "id": row.id,
+                            "processName": row.process_name,
+                            "windowTitle": row.window_title,
+                            "manualSubject": resolution.subject
+                        }));
+                    }
+                    json!({
+                        "sessionId": row.id,
+                        "startMin": (begin - start) as f64 / (TICKS_SECOND * 60) as f64,
+                        "endMin": (finish - start) as f64 / (TICKS_SECOND * 60) as f64
+                    })
+                })
+                .collect::<Vec<_>>();
+            json!({"date": date.to_string(), "seconds": seconds, "segments": segments})
+        })
+        .collect();
+    (rows, session_details)
 }
 
 fn query_date(query: &HashMap<String, String>, key: &str) -> Result<Option<NaiveDate>, String> {

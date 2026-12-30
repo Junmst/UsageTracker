@@ -1,10 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { DistributionChartRow } from '../lib/api';
-import {
-  buildSegmentEndIndex,
-  findSegmentRange,
-  type DistributionSegment,
-} from '../lib/timeDistribution';
+import type { DistributionChartRow, DistributionSessionInfo } from '../lib/api';
+import { buildSegmentEndIndex, findSegmentRange } from '../lib/timeDistribution';
 import {
   formatClock,
   formatDurationShort,
@@ -50,11 +46,9 @@ interface PreparedSession {
   processName: string;
   windowTitle: string;
   subject: string | null;
-  start: number;
-  end: number | null;
 }
 
-type RowSegments = DistributionSegment<PreparedSession>[][];
+type RowSegments = { session: PreparedSession; startMin: number; endMin: number }[][];
 
 interface ViewState {
   zoom: number;
@@ -221,6 +215,7 @@ interface Props {
   active?: boolean;
   dates: string[];
   chartRows: DistributionChartRow[];
+  sessions: DistributionSessionInfo[];
   height?: number | string;
   theme: DistributionTheme;
 }
@@ -229,6 +224,7 @@ export default function TimeDistribution({
   active = true,
   dates,
   chartRows,
+  sessions,
   height = 560,
   theme,
 }: Props) {
@@ -277,14 +273,23 @@ export default function TimeDistribution({
 
   // Rust returns business-day clipping and merged segments; only map them to canvas coordinates.
   const rowSegments = useMemo<RowSegments>(
-    () => [...chartRows].reverse().map((row) => row.segments.map((segment) => ({
-      startMin: segment.startMin, endMin: segment.endMin,
-      session: { id: segment.session.id, processName: segment.session.processName,
-        windowTitle: segment.session.windowTitle, subject: segment.session.manualSubject ?? null,
-        start: new Date(segment.session.startTime).getTime(),
-        end: segment.session.endTime ? new Date(segment.session.endTime).getTime() : null },
-    }))),
-    [chartRows]
+    () => {
+      const sessionById = new Map(sessions.map((session) => [session.id, session]));
+      return [...chartRows].reverse().map((row) => row.segments.flatMap((segment) => {
+        const session = sessionById.get(segment.sessionId);
+        return session ? [{
+          startMin: segment.startMin,
+          endMin: segment.endMin,
+          session: {
+            id: session.id,
+            processName: session.processName,
+            windowTitle: session.windowTitle,
+            subject: session.manualSubject ?? null,
+          },
+        }] : [];
+      }));
+    },
+    [chartRows, sessions]
   );
   const rowEndIndexes = useMemo(() => rowSegments.map(buildSegmentEndIndex), [rowSegments]);
 
