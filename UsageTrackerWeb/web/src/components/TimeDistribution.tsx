@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { SessionDto } from '../lib/api';
+import type { DistributionChartRow } from '../lib/api';
 import {
-  buildRowSegments,
   buildSegmentEndIndex,
   findSegmentRange,
-  type DistributionMergeMode,
   type DistributionSegment,
 } from '../lib/timeDistribution';
 import {
@@ -222,19 +220,17 @@ function fillBarLod(
 interface Props {
   active?: boolean;
   dates: string[];
-  sessions: SessionDto[];
+  chartRows: DistributionChartRow[];
   height?: number | string;
   theme: DistributionTheme;
-  mergeMode?: DistributionMergeMode;
 }
 
 export default function TimeDistribution({
   active = true,
   dates,
-  sessions,
+  chartRows,
   height = 560,
   theme,
-  mergeMode = 'process',
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewRef = useRef<ViewState>({ zoom: DEFAULT_ZOOM, offsetX: 0, offsetY: 0 });
@@ -275,27 +271,20 @@ export default function TimeDistribution({
   // 最新日期在最上面：后端返回升序，这里倒序
   const orderedDates = useMemo(() => [...dates].reverse().map(parseDateKey), [dates]);
 
-  const prepared = useMemo<PreparedSession[]>(
-    () =>
-      sessions.map((item) => ({
-        id: item.id,
-        processName: item.processName,
-        windowTitle: item.windowTitle,
-        subject: item.manualSubject ?? null,
-        start: new Date(item.startTime).getTime(),
-        end: item.endTime ? new Date(item.endTime).getTime() : null,
-      })),
-    [sessions]
-  );
-
   useEffect(() => {
     spriteCacheRef.current.clear();
   }, [theme.accent, theme.accentSoft]);
 
-  // 纯函数预分桶：渲染时只遍历可见行，并复用回归测试覆盖的算法。
+  // Rust returns business-day clipping and merged segments; only map them to canvas coordinates.
   const rowSegments = useMemo<RowSegments>(
-    () => buildRowSegments(prepared, orderedDates, mergeMode),
-    [mergeMode, orderedDates, prepared]
+    () => [...chartRows].reverse().map((row) => row.segments.map((segment) => ({
+      startMin: segment.startMin, endMin: segment.endMin,
+      session: { id: segment.session.id, processName: segment.session.processName,
+        windowTitle: segment.session.windowTitle, subject: segment.session.manualSubject ?? null,
+        start: new Date(segment.session.startTime).getTime(),
+        end: segment.session.endTime ? new Date(segment.session.endTime).getTime() : null },
+    }))),
+    [chartRows]
   );
   const rowEndIndexes = useMemo(() => rowSegments.map(buildSegmentEndIndex), [rowSegments]);
 
@@ -305,11 +294,7 @@ export default function TimeDistribution({
     cacheFrameRef.current = null;
   }, []);
 
-  const rowTotals = useMemo(() => {
-    return rowSegments.map((segments) =>
-      segments.reduce((sum, s) => sum + (s.endMin - s.startMin) * 60000, 0)
-    );
-  }, [rowSegments]);
+  const rowTotals = useMemo(() => [...chartRows].reverse().map((row) => row.seconds * 1000), [chartRows]);
 
   const getMetrics = useCallback(() => {
     const canvas = canvasRef.current;

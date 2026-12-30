@@ -1,0 +1,13 @@
+<Project>
+  <PropertyGroup>
+    <RustCoreRoot>$(MSBuildThisFileDirectory)</RustCoreRoot>
+    <RustCoreOutput>$(RustCoreRoot)target\release\shiji_core.dll</RustCoreOutput>
+  </PropertyGroup>
+  <Target Name="BuildRustPerformanceCore" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Command="cargo build --release --locked --manifest-path &quot;$(RustCoreRoot)Cargo.toml&quot;" />
+  </Target>
+  <ItemGroup>
+    <Content Include="$(RustCoreOutput)" Link="shiji_core.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(RustCoreRoot)target\release\shiji_stats.exe" Link="shiji_stats.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

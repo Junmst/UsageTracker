@@ -11,7 +11,7 @@ namespace UsageTrackerWeb;
 /// 由 SQLite 引擎保证本进程绝不产生任何写操作，也不会触发建表/迁移/WAL 变更。
 /// 统计口径全部复用桌面版 UsageTimeRange（凌晨 4 点日界线 + 区间裁剪）。
 /// </summary>
-public sealed class ReadOnlyStore
+public sealed partial class ReadOnlyStore
 {
     private readonly string _databasePath;
     private readonly SettingsReader _settingsReader;
@@ -30,12 +30,11 @@ public sealed class ReadOnlyStore
 
     private SqliteConnection Open()
     {
-        var connection = new SqliteConnection($"Data Source={_databasePath}");
+        var connection = new SqliteConnection($"Data Source={_databasePath};Mode=ReadOnly;Pooling=True");
         connection.Open();
         using var pragma = connection.CreateCommand();
-        // query_only=ON 防写入；read_uncommitted 允许 WAL 快照不一致，绕过僵尸实例持有的读锁；
-        // busy_timeout 兜底其他短暂竞争。
-        pragma.CommandText = "PRAGMA query_only=ON; PRAGMA read_uncommitted=ON; PRAGMA busy_timeout=5000;";
+        // Use committed WAL snapshots; never trade classification/statistics consistency for speed.
+        pragma.CommandText = "PRAGMA query_only=ON; PRAGMA read_uncommitted=OFF; PRAGMA busy_timeout=5000;";
         pragma.ExecuteNonQuery();
         return connection;
     }
@@ -81,13 +80,32 @@ public sealed class ReadOnlyStore
         }
     }
 
+    private readonly object _classificationLock = new();
+    private string _classificationVersion = string.Empty;
+    private readonly Dictionary<string, SubjectResolution> _keywordCache = new(StringComparer.Ordinal);
+    private List<SubjectDefinition> _definitions = [];
+    private Dictionary<string, List<string>> _rules = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, List<ManualSubjectScope>> _scopes = new(StringComparer.OrdinalIgnoreCase);
+
     private List<SessionDto> ResolveSubjects(List<SessionDto> sessions)
     {
-        var settings = _settingsReader.Load();
-        var definitions = ConvertDefinitions(settings.SubjectDefinitions);
-        var rules = settings.SubjectKeywordRules ?? new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        var scopes = BuildManualScopes(settings.ManualSubjectScopes, settings.ManualSubjects);
-        var keywordResolutionCache = new Dictionary<string, SubjectResolution>(StringComparer.Ordinal);
+        lock (_classificationLock)
+        {
+        var version = _settingsReader.Version;
+        if (_classificationVersion != version)
+        {
+            var settings = _settingsReader.Load();
+            _definitions = ConvertDefinitions(settings.SubjectDefinitions);
+            _rules = new Dictionary<string, List<string>>(settings.SubjectKeywordRules ?? [], StringComparer.OrdinalIgnoreCase);
+            _scopes = BuildManualScopes(settings.ManualSubjectScopes, settings.ManualSubjects);
+            _keywordCache.Clear();
+            _classificationVersion = version;
+        }
+        if (_keywordCache.Count > 50_000) _keywordCache.Clear();
+        var definitions = _definitions;
+        var rules = _rules;
+        var scopes = _scopes;
+        var keywordResolutionCache = _keywordCache;
         foreach (var session in sessions)
         {
             if (ClassificationResolver.TryGetSubjectSnapshot(session.ManualSubject, out var historicalSubject))
@@ -109,6 +127,7 @@ public sealed class ReadOnlyStore
             session.MatchedKeywordRule = resolution.MatchedRule;
         }
         return sessions;
+        }
     }
 
     // 合并时间线与旧版 flat 字典：时间线为权威数据，flat 中存在而时间线没有的 key
@@ -211,11 +230,30 @@ public sealed class ReadOnlyStore
         DateTime end,
         bool includeParallelActivities)
     {
-        if (!DatabaseExists)
+        if (!DatabaseExists) return [];
+        var version = GetDataSignature() + ":" + _settingsReader.Version;
+        var key = $"{start.Ticks}:{end.Ticks}:{includeParallelActivities}";
+        lock (_snapshotLock)
         {
-            return new List<SessionDto>();
+            if (_snapshotVersion != version)
+            {
+                _sessionSnapshots.Clear();
+                _snapshotVersion = version;
+            }
+            if (_sessionSnapshots.TryGetValue(key, out var existing)) return existing;
+            var result = ReadSessionsIntersecting(start, end, includeParallelActivities);
+            // Open-ended rows have live durations and must never be reused as a frozen DTO.
+            if (result.All(x => x.EndTime.HasValue))
+            {
+                if (_sessionSnapshots.Count >= 4) _sessionSnapshots.Clear();
+                _sessionSnapshots[key] = result;
+            }
+            return result;
         }
+    }
 
+    private List<SessionDto> ReadSessionsIntersecting(DateTime start, DateTime end, bool includeParallelActivities)
+    {
         using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = includeParallelActivities
@@ -224,7 +262,7 @@ public sealed class ReadOnlyStore
                 FROM UsageSessions
                 WHERE IsDeleted = 0
                   AND StartTime < $end
-                  AND COALESCE(EndTime, $now) > $start
+                  AND (EndTime > $start OR (EndTime IS NULL AND $now > $start))
                 ORDER BY StartTime ASC
                 """
             : """
@@ -232,7 +270,7 @@ public sealed class ReadOnlyStore
                 FROM UsageSessions
                 WHERE IsDeleted = 0
                   AND StartTime < $end
-                  AND COALESCE(EndTime, $now) > $start
+                  AND (EndTime > $start OR (EndTime IS NULL AND $now > $start))
                 ORDER BY StartTime ASC
                 """;
         command.Parameters.AddWithValue("$start", Iso(start));
@@ -309,7 +347,7 @@ public sealed class ReadOnlyStore
 
     public List<BucketStatDto> GetSubjectStats(DateTime start, DateTime end, Func<SessionDto, bool>? filter = null)
     {
-        var sessions = GetSessionsIntersecting(start, end, filter);
+        var sessions = QuerySessionsIntersecting(start, end, false).Where(x => filter is null || filter(x));
         return sessions
             .Where(x => !string.IsNullOrWhiteSpace(x.HistoricalSubject ?? x.ManualSubject))
             .GroupBy(x => x.HistoricalSubject ?? x.ManualSubject!, StringComparer.OrdinalIgnoreCase)
@@ -329,6 +367,7 @@ public sealed class ReadOnlyStore
     /// </summary>
     public List<DailyPointDto> GetDailySeries(DateTime fromDate, DateTime toDate, Func<SessionDto, bool>? filter = null)
     {
+        if (filter is null && DatabaseExists) return TimeDailySeries(fromDate, toDate);
         var buckets = new Dictionary<string, double>();
         for (var date = fromDate.Date; date <= toDate.Date; date = date.AddDays(1))
         {
@@ -341,7 +380,8 @@ public sealed class ReadOnlyStore
                           .OrderBy(x => x.Date).ToList();
         }
 
-        var sessions = GetSessionsIntersecting(UsageTimeRange.GetDayStart(fromDate), UsageTimeRange.GetDayEnd(toDate), filter);
+        var sessions = QuerySessionsIntersecting(UsageTimeRange.GetDayStart(fromDate), UsageTimeRange.GetDayEnd(toDate), false)
+            .Where(x => filter is null || filter(x));
         foreach (var session in sessions)
         {
             var effectiveEnd = session.EndTime ?? DateTime.Now;
@@ -370,7 +410,7 @@ public sealed class ReadOnlyStore
     /// </summary>
     public RangeSummaryData GetRangeSummary(DateTime start, DateTime end, Func<SessionDto, bool>? filter = null)
     {
-        var sessions = GetSessionsIntersecting(start, end, filter);
+        var sessions = QuerySessionsIntersecting(start, end, false).Where(x => filter is null || filter(x)).ToList();
         var seconds = SumSeconds(sessions, start, end);
 
         var daily = new Dictionary<string, double>();
@@ -421,6 +461,8 @@ public sealed class ReadOnlyStore
     {
         if (!DatabaseExists) return string.Empty;
         using var connection = Open();
+        var version = UsageDatabasePerformance.ReadVersion(connection);
+        if (version is not null) return version;
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT COALESCE(MAX(StartTime), '') || ':' || COUNT(*) || ':' || COALESCE((SELECT EndTime FROM UsageSessions WHERE IsDeleted = 0 ORDER BY StartTime DESC LIMIT 1), '') FROM UsageSessions WHERE IsDeleted = 0";
         return Convert.ToString(command.ExecuteScalar(), CultureInfo.InvariantCulture) ?? string.Empty;
@@ -433,6 +475,8 @@ public sealed class ReadOnlyStore
     {
         if (!DatabaseExists) return "no-db";
         using var connection = Open();
+        var version = UsageDatabasePerformance.ReadVersion(connection);
+        if (version is not null) return version;
         using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT COUNT(*) || '|'
@@ -531,21 +575,30 @@ public sealed class ReadOnlyStore
         var end = rangeFrom.HasValue && rangeTo.HasValue
             ? UsageTimeRange.GetDayEnd(rangeTo.Value)
             : allHistory ? DateTime.Now.AddSeconds(1) : UsageTimeRange.GetDayEnd(date);
+        if (!DatabaseExists) return new SearchResultDto();
+        if (string.IsNullOrWhiteSpace(titleExpression) && string.IsNullOrWhiteSpace(subjectExpression)
+            && string.IsNullOrWhiteSpace(subjectFilter)) return SearchPage(start, end, skip, take);
         var normalizedMode = string.IsNullOrWhiteSpace(mode) ? "all" : mode.Trim().ToLowerInvariant();
         var lookup = BuildSubjectLookup(definitions);
-        var sessions = GetSessionsIntersecting(start, end)
-            .Where(session => MatchesSubjectFilter(session.ManualSubject, subjectFilter, definitions))
-            .Where(session => MatchesTitleExpression(session, titleExpression, normalizedMode, lookup))
-            .Where(session => MatchesSubjectExpression(session, subjectExpression, lookup))
-            .OrderByDescending(session => session.StartTime)
-            .ToList();
+        var queryEnd = allHistory && !rangeTo.HasValue ? DateTime.MaxValue : end;
+        var candidates = (start == DateTime.MinValue ? GetHistorySnapshot(true) : QuerySessionsIntersecting(start, queryEnd, false))
+            .Where(session => session.StartTime < end && (session.EndTime ?? DateTime.Now) > start)
+            .Where(session => MatchesSubjectFilter(session.ManualSubject, subjectFilter, definitions)).ToList();
+        var titleMatches = RustPerformanceCore.MatchBatch(candidates, titleExpression, (session, term) => normalizedMode switch
+        {
+            "subject" => MatchSubjectTerm(session, term, lookup),
+            "process" => Contains(session.ProcessName, term),
+            _ => Contains(session.WindowTitle, term)
+        });
+        var subjectMatches = RustPerformanceCore.MatchBatch(candidates, subjectExpression, (session, term) => MatchSubjectTerm(session, term, lookup));
+        var sessions = candidates.Where((_, i) => titleMatches[i] && subjectMatches[i])
+            .OrderByDescending(session => session.StartTime).ThenByDescending(session => session.Id, StringComparer.Ordinal).ToList();
         take = Math.Clamp(take, 1, 200);
         skip = Math.Max(0, skip);
-        return new SearchResultDto
-        {
-            Items = sessions.Skip(skip).Take(take).ToList(),
-            TotalCount = sessions.Count
-        };
+        var page = sessions.Skip(skip).Take(take).Select(CloneSession).ToList();
+        foreach (var item in page) item.DurationSeconds = UsageTimeRange.GetOverlapDuration(item.StartTime, item.EndTime, start, end).TotalSeconds;
+        LoadParallelForPage(page);
+        return new SearchResultDto { Items = page, TotalCount = sessions.Count, TotalDurationSeconds = SumSeconds(sessions, start, end) };
     }
 
     private static bool MatchesSubjectFilter(string? subject, string? filter, IReadOnlyList<SubjectDefinitionDto> definitions)
@@ -712,84 +765,15 @@ public sealed class ReadOnlyStore
         return Convert.ToInt64(command.ExecuteScalar());
     }
 
-    /// <summary>
-    /// 获取 Overview 聚合数据。无 filter 时用纯 SQL 聚合避免拉全表。
-    /// </summary>
     public OverviewSummaryData GetOverviewSummary(DateTime target, DateTime earliestDate,
         DateTime weekStartDay, DateTime monthStartDay)
     {
-        if (!DatabaseExists)
-        {
-            return new OverviewSummaryData();
-        }
-
-        var dayStart = UsageTimeRange.GetDayStart(target);
-        var dayEnd = UsageTimeRange.GetDayEnd(target);
-
-        using var connection = Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT
-                COALESCE(SUM(
-                    MAX(0.0,
-                        MIN(julianday(COALESCE(EndTime, $now)), julianday($dayEnd)) - MAX(julianday(StartTime), julianday($dayStart))
-                    ) * 86400.0
-                ), 0.0) AS TodaySeconds,
-                COALESCE(SUM(
-                    MAX(0.0,
-                        MIN(julianday(COALESCE(EndTime, $now)), julianday($dayEnd)) - MAX(julianday(StartTime), julianday($weekStartDay))
-                    ) * 86400.0
-                ), 0.0) AS WeekSeconds,
-                COALESCE(SUM(
-                    MAX(0.0,
-                        MIN(julianday(COALESCE(EndTime, $now)), julianday($dayEnd)) - MAX(julianday(StartTime), julianday($monthStartDay))
-                    ) * 86400.0
-                ), 0.0) AS MonthSeconds
-            FROM UsageSessions
-            WHERE IsDeleted = 0
-              AND StartTime < $dayEnd
-              AND COALESCE(EndTime, $now) > $dayStart;
-
-            SELECT COALESCE(SUM(
-                MAX(0.0,
-                    MIN(julianday(COALESCE(EndTime, $now)), julianday($dayEnd)) - MAX(julianday(StartTime), julianday($earliestDay))
-                ) * 86400.0
-            ), 0.0)
-            FROM UsageSessions
-            WHERE IsDeleted = 0
-              AND StartTime < $dayEnd
-              AND COALESCE(EndTime, $now) > $earliestDay;
-
-            SELECT COUNT(DISTINCT DATE(StartTime))
-            FROM UsageSessions
-            WHERE IsDeleted = 0
-              AND StartTime >= $earliestDay
-              AND StartTime < $dayEnd
-              AND COALESCE(EndTime, $now) > $earliestDay;
-        """;
-        command.Parameters.AddWithValue("$dayStart", Iso(dayStart));
-        command.Parameters.AddWithValue("$dayEnd", Iso(dayEnd));
-        command.Parameters.AddWithValue("$now", Iso(DateTime.Now));
-        command.Parameters.AddWithValue("$weekStartDay", Iso(weekStartDay));
-        command.Parameters.AddWithValue("$monthStartDay", Iso(monthStartDay));
-        command.Parameters.AddWithValue("$earliestDay", Iso(UsageTimeRange.GetDayStart(earliestDate)));
-
-        using var reader = command.ExecuteReader();
-        double today = 0, week = 0, month = 0, total = 0;
-        int trackedDays = 0;
-        if (reader.Read()) { today = reader.GetDouble(0); week = reader.GetDouble(1); month = reader.GetDouble(2); }
-        reader.NextResult();
-        if (reader.Read()) total = reader.GetDouble(0);
-        reader.NextResult();
-        if (reader.Read() && !reader.IsDBNull(0)) trackedDays = reader.GetInt32(0);
-
+        var result = GetOverviewFast(target, weekStartDay, null);
         return new OverviewSummaryData
         {
-            TodaySeconds = today,
-            WeekSeconds = week,
-            MonthSeconds = month,
-            TotalSeconds = total,
-            TrackedDays = trackedDays
+            TodaySeconds = result.TodaySeconds, WeekSeconds = result.WeekSeconds,
+            MonthSeconds = result.MonthSeconds, TotalSeconds = result.TotalSeconds,
+            TrackedDays = result.TrackedDays
         };
     }
 

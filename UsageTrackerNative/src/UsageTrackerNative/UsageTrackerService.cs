@@ -69,6 +69,9 @@ public sealed class UsageTrackerService : IDisposable
     private readonly string _dataDirectory;
     private readonly string _settingsFilePath;
     private readonly UsageTrackerRepository _repository;
+    private readonly SubjectPreviewCache _subjectPreviewCache;
+    private string? _previewRulesVersion;
+    private readonly Dictionary<string, SubjectResolution> _previewKeywordCache = new(StringComparer.Ordinal);
     private readonly List<UsageSessionRecord> _history = new();
     private const int MaxHistoryLength = 2000;  // _history 最大长度，超长时丢弃最旧记录
     private readonly object _historyLock = new();
@@ -166,6 +169,7 @@ public sealed class UsageTrackerService : IDisposable
         LegacyDataMigration.Run(localAppData, _dataDirectory);
         _settingsFilePath = Path.Combine(_dataDirectory, SettingsFileName);
         _repository = UsageTrackerRepository.Create(_dataDirectory, _settingsFilePath);
+        _subjectPreviewCache = new SubjectPreviewCache(Path.Combine(_dataDirectory, "usage-tracker.db"));
         _pollTimer = new System.Threading.Timer(_ => RunSerialized(PollTimer_Tick), null, Timeout.Infinite, Timeout.Infinite);
         _idleClickTimer = new System.Threading.Timer(_ => RunSerialized(IdleClickTimer_Tick), null, Timeout.Infinite, Timeout.Infinite);
         SystemEvents.PowerModeChanged += SystemEvents_PowerModeChanged;
@@ -811,11 +815,35 @@ public sealed class UsageTrackerService : IDisposable
         ReloadSubjectDefinitionsFromSettingsFile();
         var requested = new HashSet<string>(requestedSubjects.Where(x => !string.IsNullOrWhiteSpace(x)), StringComparer.OrdinalIgnoreCase);
         var removed = CollectSubjectsToDelete(requested);
-        var records = GetAllRecordsForSubjectDelete();
-        var affected = records.Where(record => RecordMatchesDeletedSubjects(record, removed, includeRuleReclassification: true)).ToList();
-        var manualCount = records.Count(record => RecordMatchesDeletedSubjects(record, removed, includeRuleReclassification: false));
-        var ruleCount = _subjectKeywordRules.Keys.Count(removed.Contains);
-        return new SubjectDeletePreview(removed.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList(), affected.Count, manualCount, ruleCount);
+        if (removed.Count == 0) return new SubjectDeletePreview([], 0, 0, 0);
+        var persisted = _subjectPreviewCache.Read();
+        var overrides = new Dictionary<string, UsageSessionRecord>(StringComparer.OrdinalIgnoreCase);
+        lock (_saveLock) foreach (var pair in _dirtyRecords) overrides[pair.Key] = pair.Value;
+        lock (_historyLock) foreach (var row in _history) overrides[row.Id] = row;
+        if (_activeRecord is not null) overrides[_activeRecord.Id] = _activeRecord;
+        HashSet<string> pendingDeleted;
+        lock (_saveLock) pendingDeleted = _deletedRecordIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var records = persisted.Where(row => !overrides.ContainsKey(row.Id)).Concat(overrides.Values).Where(row => !pendingDeleted.Contains(row.Id));
+        var rulesVersion = BuildRulesSignature(CreateRulesSignatureSource());
+        if (_previewRulesVersion != rulesVersion || _previewKeywordCache.Count > 50_000)
+        {
+            _previewKeywordCache.Clear();
+            _previewRulesVersion = rulesVersion;
+        }
+        var keywordCache = _previewKeywordCache;
+        var scopes = SnapshotManualSubjectScopes();
+        var affectedCount = 0;
+        var manualCount = 0;
+        foreach (var record in records)
+        {
+            var resolution = ClassificationResolver.ResolveDetailedAt(record.ProcessName, record.WindowTitle,
+                _subjectDefinitions, _subjectKeywordRules, scopes, record.StartTime, record.ManualSubject, keywordCache);
+            if (resolution.Subject is null || !removed.Contains(resolution.Subject)) continue;
+            affectedCount++;
+            if (resolution.Source == SubjectResolutionSource.Manual) manualCount++;
+        }
+        var ruleCount = removed.Sum(name => _subjectKeywordRules.TryGetValue(name, out var rules) ? rules.Count : 0);
+        return new SubjectDeletePreview(removed.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList(), affectedCount, manualCount, ruleCount);
     }
 
     public bool RemoveSubject(string subject)
@@ -836,7 +864,11 @@ public sealed class UsageTrackerService : IDisposable
         try
         {
             var allRecords = GetAllRecordsForSubjectDelete();
-            var labelsBefore = allRecords.ToDictionary(record => record.Id, ResolveSubjectForDisplay, StringComparer.OrdinalIgnoreCase);
+            var keywordCache = new Dictionary<string, SubjectResolution>(StringComparer.Ordinal);
+            var labelsBefore = allRecords.ToDictionary(record => record.Id,
+                record => ClassificationResolver.ResolveDetailedAt(record.ProcessName, record.WindowTitle,
+                    _subjectDefinitions, _subjectKeywordRules, timelineBefore, record.StartTime, record.ManualSubject, keywordCache).Subject,
+                StringComparer.OrdinalIgnoreCase);
             var affectedRecords = allRecords
                 .Where(record => labelsBefore.TryGetValue(record.Id, out var label) && label is not null && removed.Contains(label))
                 .ToList();
@@ -846,7 +878,7 @@ public sealed class UsageTrackerService : IDisposable
             {
                 foreach (var record in affectedRecords)
                 {
-                    var label = ResolveSubjectForDisplay(record);
+                    var label = labelsBefore[record.Id];
                     if (label is null) continue;
                     recordBefore.TryAdd(record.Id, record.ManualSubject);
                     record.ManualSubject = ClassificationResolver.CreateSubjectSnapshot(label);
@@ -4301,9 +4333,9 @@ public sealed class UsageTrackerService : IDisposable
         return removed;
     }
 
-    private List<UsageSessionRecord> GetAllRecordsForSubjectDelete()
+    private List<UsageSessionRecord> GetAllRecordsForSubjectDelete(bool includeParallelActivities = true)
     {
-        var records = _repository.GetSessionsInRange(DateTime.MinValue, DateTime.MaxValue)
+        var records = _repository.GetSessionsInRange(DateTime.MinValue, DateTime.MaxValue, includeParallelActivities)
             .ToDictionary(record => record.Id, StringComparer.OrdinalIgnoreCase);
         lock (_historyLock)
         {

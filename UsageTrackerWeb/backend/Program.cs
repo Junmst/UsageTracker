@@ -40,6 +40,12 @@ builder.WebHost.ConfigureKestrel(options =>
 });
 
 var app = builder.Build();
+using var rustStatistics = new RustStatisticsHost(dataDirectory, port + 1);
+app.MapGet("/api/stats/{**route}", async (HttpContext context) =>
+{
+    var result = await rustStatistics.Forward(context);
+    await result.ExecuteAsync(context);
+});
 
 app.UseDefaultFiles();
 // index.html 禁用缓存：前端重发布后 hash 文件名变化，避免 WebView2 用缓存旧页面加载已删除的旧 bundle。
@@ -117,6 +123,8 @@ static bool IsLocalWebRequest(HttpRequest request, int expectedPort)
 const int MaxCacheEntries = 256;
 var cache = new Dictionary<string, (DateTime Expiry, object Payload)>();
 var cacheLock = new object();
+var computationGates = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+long cacheGeneration = 0;
 var browserPresenceLock = new object();
 var lastBrowserPresence = DateTime.MinValue;
 
@@ -143,41 +151,50 @@ void PruneCacheLocked()
 
 object? GetCached(string key, TimeSpan ttl, Func<object> factory)
 {
-    lock (cacheLock)
+    key = store.GetDataSignature() + ":" + settingsReader.Version + ":" + key;
+    var gate = computationGates[(int)((uint)StringComparer.Ordinal.GetHashCode(key) % 64)];
+    gate.Wait();
+    try
     {
-        if (cache.TryGetValue(key, out var entry) && entry.Expiry > DateTime.Now)
+        long generation;
+        lock (cacheLock)
         {
-            return entry.Payload;
+            if (cache.TryGetValue(key, out var entry) && entry.Expiry > DateTime.Now) return entry.Payload;
+            generation = cacheGeneration;
         }
+        var payload = factory();
+        lock (cacheLock)
+        {
+            if (generation == cacheGeneration) cache[key] = (DateTime.Now.Add(ttl), payload);
+            PruneCacheLocked();
+        }
+        return payload;
     }
-
-    // factory 在锁外执行：避免缓存 miss 期间的全表扫描阻塞其他请求
-    var payload = factory();
-    lock (cacheLock)
-    {
-        cache[key] = (DateTime.Now.Add(ttl), payload);
-        PruneCacheLocked();
-    }
-    return payload;
+    finally { gate.Release(); }
 }
 
 async Task<object?> GetCachedAsync(string key, TimeSpan ttl, Func<Task<object>> factory)
 {
-    lock (cacheLock)
+    key = settingsReader.Version + ":" + key;
+    var gate = computationGates[(int)((uint)StringComparer.Ordinal.GetHashCode(key) % 64)];
+    await gate.WaitAsync();
+    try
     {
-        if (cache.TryGetValue(key, out var entry) && entry.Expiry > DateTime.Now)
+        long generation;
+        lock (cacheLock)
         {
-            return entry.Payload;
+            if (cache.TryGetValue(key, out var entry) && entry.Expiry > DateTime.Now) return entry.Payload;
+            generation = cacheGeneration;
         }
+        var payload = await factory();
+        lock (cacheLock)
+        {
+            if (generation == cacheGeneration) cache[key] = (DateTime.Now.Add(ttl), payload);
+            PruneCacheLocked();
+        }
+        return payload;
     }
-
-    var payload = await factory();
-    lock (cacheLock)
-    {
-        cache[key] = (DateTime.Now.Add(ttl), payload);
-        PruneCacheLocked();
-    }
-    return payload;
+    finally { gate.Release(); }
 }
 
 void InvalidateWebCaches()
@@ -185,8 +202,11 @@ void InvalidateWebCaches()
     lock (cacheLock)
     {
         cache.Clear();
+        cacheGeneration++;
     }
 }
+
+app.MapGet("/api/performance", () => PerformanceEndpoints.Diagnostics(store));
 
 app.MapGet("/api/meta", () => Json(new
 {
@@ -201,74 +221,19 @@ app.MapGet("/api/overview", (string? date, string? subject) =>
 {
     var target = ParseDate(date);
     var filter = CreateSubjectFilter(subject, settingsReader);
-    var payload = GetCached($"overview:{target:yyyy-MM-dd}:{subject ?? string.Empty}", TimeSpan.FromSeconds(20), () =>
-    {
-        var dayEnd = UsageTimeRange.GetDayEnd(target);
-        var earliest = store.GetEarliestDate();
-        long sessionCount = store.GetSessionCount();
-
-        if (filter is null && earliest is not null)
-        {
-            // 无 filter 路径：用纯 SQL 聚合，避免全表拉+应用层计算
-            var weekStart = StartOfWeek(target);
-            var weekStartDay = UsageTimeRange.GetDayStart(weekStart);
-            var monthStart = new DateTime(target.Year, target.Month, 1);
-            var monthStartDay = UsageTimeRange.GetDayStart(monthStart);
-            var summary = store.GetOverviewSummary(target, earliest.Value, weekStartDay, monthStartDay);
-            return new OverviewDto
-            {
-                Date = target.ToString("yyyy-MM-dd"),
-                TodaySeconds = summary.TodaySeconds,
-                WeekSeconds = summary.WeekSeconds,
-                MonthSeconds = summary.MonthSeconds,
-                TotalSeconds = summary.TotalSeconds,
-                TrackedDays = summary.TrackedDays,
-                SessionCount = sessionCount,
-                EarliestDate = earliest.Value.ToString("yyyy-MM-dd"),
-                Active = null,  // 由缓存后路径实时更新
-                DatabaseSizeMb = Math.Round(store.DatabaseSizeMb, 2)
-            };
-        }
-
-        // 有 filter 路径：仍需应用层过滤，但合并多次扫描为单次
-        var dayStart = UsageTimeRange.GetDayStart(target);
-        var today = store.GetSecondsInRange(dayStart, dayEnd, filter);
-        var weekStart2 = StartOfWeek(target);
-        var week = store.GetSecondsInRange(UsageTimeRange.GetDayStart(weekStart2), dayEnd, filter);
-        var monthStart2 = new DateTime(target.Year, target.Month, 1);
-        var month = store.GetSecondsInRange(UsageTimeRange.GetDayStart(monthStart2), dayEnd, filter);
-        double total = 0;
-        var trackedDays = 0;
-        if (earliest is not null)
-        {
-            var series = store.GetDailySeries(earliest.Value, target, filter);
-            total = series.Sum(x => x.Seconds);
-            trackedDays = series.Count(x => x.Seconds > 0);
-            if (filter is not null)
-            {
-                sessionCount = store.GetSessionsIntersecting(
-                    UsageTimeRange.GetDayStart(earliest.Value), dayEnd, filter).Count;
-            }
-        }
-        return new OverviewDto
-        {
-            Date = target.ToString("yyyy-MM-dd"),
-            TodaySeconds = today,
-            WeekSeconds = week,
-            MonthSeconds = month,
-            TotalSeconds = total,
-            TrackedDays = trackedDays,
-            SessionCount = sessionCount,
-            EarliestDate = earliest?.ToString("yyyy-MM-dd"),
-            Active = null,  // 由缓存后路径实时更新
-            DatabaseSizeMb = Math.Round(store.DatabaseSizeMb, 2)
-        };
-    });
+    var payload = GetCached($"overview:{target:yyyy-MM-dd}:{subject ?? string.Empty}", TimeSpan.FromSeconds(20),
+        () => store.GetOverviewFast(target, StartOfWeek(target), filter));
     if (payload is OverviewDto overview)
     {
         var active = store.GetActiveSession();
         if (filter is not null && active is not null && !filter(active)) active = null;
-        overview.Active = active;
+        return Json(new OverviewDto
+        {
+            Date = overview.Date, TodaySeconds = overview.TodaySeconds, WeekSeconds = overview.WeekSeconds,
+            MonthSeconds = overview.MonthSeconds, TotalSeconds = overview.TotalSeconds,
+            TrackedDays = overview.TrackedDays, SessionCount = overview.SessionCount,
+            EarliestDate = overview.EarliestDate, DatabaseSizeMb = overview.DatabaseSizeMb, Active = active
+        });
     }
     return Json(payload!);
 });
@@ -322,9 +287,10 @@ app.MapGet("/api/ranking", (string? date, string? type, int? top, string? subjec
     var end = UsageTimeRange.GetDayEnd(target);
     var limit = Math.Clamp(top ?? 15, 1, 100);
     var bySubject = string.Equals(type, "subject", StringComparison.OrdinalIgnoreCase);
+    var byTitle = string.Equals(type, "title", StringComparison.OrdinalIgnoreCase);
     var filter = CreateSubjectFilter(subject, settingsReader);
-    var payload = GetCached($"ranking:{target:yyyy-MM-dd}:{bySubject}:{limit}:{subject ?? string.Empty}", TimeSpan.FromSeconds(20),
-        () => (object)(bySubject ? store.GetSubjectStats(start, end, filter) : store.GetProcessStats(start, end, filter))
+    var payload = GetCached($"ranking:{target:yyyy-MM-dd}:{bySubject}:{byTitle}:{limit}:{subject ?? string.Empty}", TimeSpan.FromSeconds(20),
+        () => (object)(byTitle ? store.GetTitleStats(start, end, filter) : bySubject ? store.GetSubjectStats(start, end, filter) : store.GetProcessStats(start, end, filter))
                       .Take(limit).ToList());
     return Json(payload!);
 });
@@ -605,7 +571,7 @@ app.MapPost("/api/subject-management/command", async (JsonElement body, Cancella
         return Results.Problem(response?.Error ?? "桌面版未响应", statusCode: 503);
     }
 
-    InvalidateWebCaches();
+    if (!string.Equals(command, "subject-delete-preview", StringComparison.OrdinalIgnoreCase)) InvalidateWebCaches();
     return response.Data.HasValue ? Results.Json(response.Data.Value) : Results.NoContent();
 });
 
@@ -925,7 +891,7 @@ var url = $"http://127.0.0.1:{port}";
 
 var startTask = app.StartAsync();
 startTask.GetAwaiter().GetResult();
-_ = WarmWebCacheAsync(url, webPreferences, CancellationToken.None);
+_ = WarmWebCacheAsync(url, webPreferences, settingsReader, CancellationToken.None);
 
 var uiThread = new Thread(() =>
 {
@@ -946,7 +912,7 @@ uiThread.Join();
 
 app.StopAsync().GetAwaiter().GetResult();
 
-static async Task WarmWebCacheAsync(string baseUrl, WebPreferencesStore preferences, CancellationToken cancellationToken)
+static async Task WarmWebCacheAsync(string baseUrl, WebPreferencesStore preferences, SettingsReader settingsReader, CancellationToken cancellationToken)
 {
     try
     {
@@ -954,14 +920,21 @@ static async Task WarmWebCacheAsync(string baseUrl, WebPreferencesStore preferen
         var today = UsageTimeRange.GetTimeDistributionDate(DateTime.Now).ToString("yyyy-MM-dd");
         var urls = new List<string>
         {
-            $"/api/overview?date={today}",
-            "/api/daily?days=30",
-            $"/api/ranking?date={today}&type=process&top=10",
+            $"/api/stats/overview?date={today}",
+            "/api/stats/daily?days=30",
+            $"/api/stats/ranking?date={today}&type=process&top=100",
+            $"/api/stats/ranking?date={today}&type=title&top=10",
         };
         var savedRange = preferences.Load().OverviewRange;
         if (savedRange is not null)
         {
             urls.Add($"/api/range-summary?from={savedRange.From}&to={savedRange.To}");
+        }
+        var defaultSubject = settingsReader.Load().SubjectDefinitions?.FirstOrDefault()?.Name;
+        if (!string.IsNullOrWhiteSpace(defaultSubject))
+        {
+            urls.Add($"/api/stats/overview?date={today}&subject={Uri.EscapeDataString(defaultSubject)}");
+            urls.Add($"/api/stats/daily?days=30&subject={Uri.EscapeDataString(defaultSubject)}");
         }
 
         foreach (var path in urls)

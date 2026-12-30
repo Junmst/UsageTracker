@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import LoadingTransition from '../components/LoadingTransition';
 import { api } from '../lib/api';
-import type { BucketStat, SubjectNodeDto } from '../lib/api';
+import type { BucketStat, SubjectNodeDto, StatisticsSummary } from '../lib/api';
 import { useDataChange } from '../lib/events';
 import { formatHoursMinutes } from '../lib/format';
 import type { ThemeController } from '../theme';
@@ -105,6 +105,7 @@ function SubjectNodeCard({
 export default function StatsPage({ kind, date, theme }: Props) {
   const [rows, setRows] = useState<BucketStat[]>([]);
   const [tree, setTree] = useState<SubjectNodeDto[]>([]);
+  const [summary, setSummary] = useState<StatisticsSummary | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
   const [autoReloadToken, setAutoReloadToken] = useState(0);
@@ -114,18 +115,12 @@ export default function StatsPage({ kind, date, theme }: Props) {
 
   useEffect(() => {
     let cancelled = false;
-    const task = kind === 'process' ? api.ranking(date, 'process', 80) : api.subjectTree(date);
-    Promise.resolve(task)
+    api.statsSummary(date, kind)
       .then((result) => {
         if (cancelled) return;
-        if (Array.isArray(result) && result.length === 0) {
-          setRows([]);
-          setTree([]);
-        } else if (kind === 'process') {
-          setRows(result as BucketStat[]);
-        } else {
-          setTree(result as SubjectNodeDto[]);
-        }
+        setSummary(result);
+        setRows(result.rows);
+        setTree(result.tree);
         setLoading(false);
       })
       .catch(() => {
@@ -138,19 +133,8 @@ export default function StatsPage({ kind, date, theme }: Props) {
 
   // 条形与排名按“前台 + 后台并行”总活跃时长归一；顶部总使用时长仍只统计前台 seconds
   const maxSeconds = useMemo(() => Math.max(1, ...rows.map((x) => x.seconds + (x.parallelSeconds ?? 0))), [rows]);
-  const totalParallelSeconds = useMemo(
-    () => rows.reduce((total, row) => total + (row.parallelSeconds ?? 0), 0),
-    [rows]
-  );
+  const totalParallelSeconds = summary?.totalParallelSeconds ?? 0;
   const maxTreeSeconds = useMemo(() => Math.max(1, ...tree.map((x) => x.seconds)), [tree]);
-  const totalSeconds = useMemo(
-    () => rows.reduce((total, row) => total + row.seconds, 0),
-    [rows]
-  );
-  const totalTreeSeconds = useMemo(
-    () => tree.reduce((total, node) => total + node.seconds, 0),
-    [tree]
-  );
 
   const toggle = (key: string) => {
     setCollapsed((current) => {
@@ -161,9 +145,9 @@ export default function StatsPage({ kind, date, theme }: Props) {
     });
   };
 
-  const badge = kind === 'process' ? `${rows.length} 个进程` : `${tree.length} 个大类`;
-  const itemCount = kind === 'process' ? rows.reduce((total, row) => total + row.sessionCount, 0) : tree.reduce((total, node) => total + node.sessionCount, 0);
-  const duration = kind === 'process' ? totalSeconds : totalTreeSeconds;
+  const badge = kind === 'process' ? `${summary?.groupCount ?? 0} 个进程` : `${summary?.groupCount ?? 0} 个大类`;
+  const itemCount = summary?.sessionCount ?? 0;
+  const duration = summary?.totalSeconds ?? 0;
 
   return (
     <div className="page">

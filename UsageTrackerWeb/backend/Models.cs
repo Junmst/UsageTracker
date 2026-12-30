@@ -48,6 +48,9 @@ public sealed class SearchResultDto
 {
     public List<SessionDto> Items { get; set; } = new();
     public long TotalCount { get; set; }
+    public double TotalDurationSeconds { get; set; }
+    public double PageDurationSeconds => Items.Sum(x => x.DurationSeconds);
+    public int RunningCount => Items.Count(x => x.IsRunning);
 }
 
 /// <summary>分类统计树节点：大类 → 父类 → 子类，与桌面版 SubjectNode 一致。</summary>

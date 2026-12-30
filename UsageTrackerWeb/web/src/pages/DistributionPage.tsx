@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import LoadingTransition from '../components/LoadingTransition';
 import TimeDistribution, { type DistributionMergeMode } from '../components/TimeDistribution';
 import { api } from '../lib/api';
@@ -16,57 +16,15 @@ const RANGES = [
 
 const REFRESH_INTERVAL_MS = 15000;
 
-// 镜像 WPF TimeDistributionPage.BuildSubjectFilterGroups：
-// 选中某个分类时，命中集合 = 该分类自身 + 其下所有父类/子类名称。
-function buildSubjectFilterGroups(definitions: SubjectDefinition[]) {
-  const groups = new Map<string, Set<string>>();
-  const add = (key: string, value: string) => {
-    const lowerKey = key.toLowerCase();
-    let set = groups.get(lowerKey);
-    if (!set) {
-      set = new Set<string>();
-      groups.set(lowerKey, set);
-    }
-    set.add(value.toLowerCase());
-  };
-
-  for (const major of definitions) {
-    add(major.name, major.name);
-    for (const child of major.children ?? []) {
-      add(major.name, child);
-      add(child, child);
-    }
-    for (const parent of major.parents ?? []) {
-      add(major.name, parent.name);
-      add(parent.name, parent.name);
-      for (const child of parent.children ?? []) {
-        add(major.name, child);
-        add(parent.name, child);
-        add(child, child);
-      }
-    }
-  }
-  return groups;
-}
-
-function matchesSubjectFilter(
-  subject: string | null | undefined,
-  filter: string | null,
-  groups: Map<string, Set<string>>
-) {
-  if (!filter) return true;
-  if (!subject) return false;
-  const group = groups.get(filter.toLowerCase());
-  if (group) return group.has(subject.toLowerCase());
-  return subject.toLowerCase() === filter.toLowerCase();
-}
-
 function isSameDistributionData(
   previous: DistributionResponse | null,
   next: DistributionResponse
 ): boolean {
-  if (!previous || previous.dates.length !== next.dates.length ||
-      previous.sessions.length !== next.sessions.length) return false;
+  if (!previous || previous.mergeMode !== next.mergeMode || previous.dates.length !== next.dates.length ||
+      previous.sessions.length !== next.sessions.length ||
+      previous.summary.totalSeconds !== next.summary.totalSeconds ||
+      previous.summary.totalSessionCount !== next.summary.totalSessionCount ||
+      previous.summary.runningCount !== next.summary.runningCount) return false;
   if (previous.dates.some((date, index) => date !== next.dates[index])) return false;
 
   for (let index = 0; index < next.sessions.length; index++) {
@@ -105,7 +63,7 @@ export default function DistributionPage({ active, theme, subjects, mergeMode }:
   const [menuMounted, setMenuMounted] = useState(false);
   const [rangeMenuOpen, setRangeMenuOpen] = useState(false);
   const collapseDefaultsInitializedRef = useRef(false);
-  const loadingRef = useRef(false);
+  const requestSequenceRef = useRef(0);
   const menuCloseTimerRef = useRef<number | null>(null);
   const rangeMenuCloseTimerRef = useRef<number | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -154,6 +112,7 @@ export default function DistributionPage({ active, theme, subjects, mergeMode }:
   useEffect(() => () => {
     if (menuCloseTimerRef.current !== null) window.clearTimeout(menuCloseTimerRef.current);
     if (rangeMenuCloseTimerRef.current !== null) window.clearTimeout(rangeMenuCloseTimerRef.current);
+    requestSequenceRef.current += 1;
   }, []);
 
   useEffect(() => {
@@ -170,7 +129,6 @@ export default function DistributionPage({ active, theme, subjects, mergeMode }:
     return () => document.removeEventListener('mousedown', onPointerDown);
   }, [menuOpen, rangeMenuOpen]);
 
-  const groups = useMemo(() => buildSubjectFilterGroups(subjects), [subjects]);
 
   useEffect(() => {
     if (collapseDefaultsInitializedRef.current || subjects.length === 0) return;
@@ -186,30 +144,11 @@ export default function DistributionPage({ active, theme, subjects, mergeMode }:
     collapseDefaultsInitializedRef.current = true;
   }, [subjects]);
 
-  const visibleSessions = useMemo(() => {
-    if (!data) return [];
-    return data.sessions.filter((session) =>
-      matchesSubjectFilter(session.manualSubject, subjectFilter, groups)
-    );
-  }, [data, subjectFilter, groups]);
-
-  const visibleTotalSeconds = useMemo(() => {
-    const now = Date.now();
-    return visibleSessions.reduce((total, session) => {
-      const start = new Date(session.startTime).getTime();
-      const end = session.endTime ? new Date(session.endTime).getTime() : now;
-      return total + Math.max(0, end - start) / 1000;
-    }, 0);
-  }, [visibleSessions]);
-
-  const activeCount = useMemo(
-    () => visibleSessions.filter((session) => !session.endTime).length,
-    [visibleSessions]
-  );
+  const visibleTotalSeconds = data?.summary.totalSeconds ?? 0;
+  const activeCount = data?.summary.runningCount ?? 0;
 
   const load = useCallback(async (forceRefresh = false) => {
-    if (loadingRef.current) return;
-    loadingRef.current = true;
+    const sequence = ++requestSequenceRef.current;
     if (forceRefresh) {
       setRefreshing(true);
       setRefreshError(false);
@@ -218,18 +157,20 @@ export default function DistributionPage({ active, theme, subjects, mergeMode }:
       const today = getTimeDistributionDate(new Date());
       const from = new Date(today);
       from.setDate(from.getDate() - (days - 1));
-      const result = await api.distribution(formatDateKey(from), formatDateKey(today), forceRefresh);
+      const result = await api.distribution(formatDateKey(from), formatDateKey(today), forceRefresh, subjectFilter, mergeMode);
+      if (sequence !== requestSequenceRef.current) return;
       setData((previous) => isSameDistributionData(previous, result) ? previous : result);
       setUpdatedAt(new Date());
       setRefreshError(false);
     } catch {
-      if (forceRefresh) setRefreshError(true);
+      if (sequence === requestSequenceRef.current) setRefreshError(true);
     } finally {
-      loadingRef.current = false;
-      setInitialLoadComplete(true);
-      if (forceRefresh) setRefreshing(false);
+      if (sequence === requestSequenceRef.current) {
+        setInitialLoadComplete(true);
+        setRefreshing(false);
+      }
     }
-  }, [days]);
+  }, [days, subjectFilter, mergeMode]);
 
   useEffect(() => {
     if (!active) return;
@@ -262,7 +203,7 @@ export default function DistributionPage({ active, theme, subjects, mergeMode }:
             {updatedAt && `更新于 ${updatedAt.toLocaleTimeString('zh-CN')}`}
             {refreshing && <span className="refresh-status"> · 正在刷新…</span>}
             {refreshError && <span className="refresh-status error"> · 刷新失败，仍显示上次数据</span>}
-            {data && ` · ${visibleSessions.length} / ${data.sessions.length} 段`}
+            {data && ` · ${data.summary.sessionCount} / ${data.summary.totalSessionCount} 段`}
           </div>
         </div>
         <div className="header-actions">
@@ -475,8 +416,8 @@ export default function DistributionPage({ active, theme, subjects, mergeMode }:
             </div>
             <div className="distribution-summary-card">
               <span className="summary-icon">▥</span>
-              <div><span>时间片段</span><strong>{visibleSessions.length}</strong></div>
-              <small>共 {data.sessions.length} 段</small>
+              <div><span>时间片段</span><strong>{data.summary.sessionCount}</strong></div>
+              <small>共 {data.summary.totalSessionCount} 段</small>
             </div>
             <div className="distribution-summary-card">
               <span className="summary-icon">●</span>
@@ -487,9 +428,8 @@ export default function DistributionPage({ active, theme, subjects, mergeMode }:
           <TimeDistribution
             active={active}
             dates={data.dates}
-            sessions={visibleSessions}
+            chartRows={data.chartRows}
             theme={distributionTheme}
-            mergeMode={mergeMode}
             height="100%"
           />
         </div>

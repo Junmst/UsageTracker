@@ -4,6 +4,8 @@ release-staging/
 picture/
 **/bin/
 **/obj/
+**/target/
+**/__pycache__/
 
 # 前端依赖与构建产物
 node_modules/

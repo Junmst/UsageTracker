@@ -65,9 +65,28 @@ export interface Meta {
   earliestDate?: string | null;
 }
 
+export interface DistributionChartRow {
+  date: string;
+  seconds: number;
+  segments: { session: SessionDto; startMin: number; endMin: number }[];
+}
+
 export interface DistributionResponse {
   dates: string[];
   sessions: SessionDto[];
+  summary: { totalSeconds: number; sessionCount: number; totalSessionCount: number; runningCount: number };
+  daily: DailyPoint[];
+  chartRows: DistributionChartRow[];
+  mergeMode: string;
+}
+
+export interface StatisticsSummary {
+  rows: BucketStat[];
+  tree: SubjectNodeDto[];
+  totalSeconds: number;
+  totalParallelSeconds: number;
+  sessionCount: number;
+  groupCount: number;
 }
 
 export interface SubjectNodeDto {
@@ -151,6 +170,9 @@ export interface SubjectManagementSnapshot {
 export interface SearchResult {
   items: SessionDto[];
   totalCount: number;
+  totalDurationSeconds: number;
+  pageDurationSeconds: number;
+  runningCount: number;
 }
 
 export interface TransferPreview {
@@ -238,20 +260,22 @@ async function send<T>(url: string, method: 'POST' | 'DELETE', body?: unknown): 
 export const api = {
   meta: () => get<Meta>('/api/meta'),
   overview: (date?: string, subject?: string | null, forceRefresh = false) =>
-    get<Overview>(`/api/overview?${new URLSearchParams({ ...(date ? { date } : {}), ...(subject ? { subject } : {}) })}`, 15_000, forceRefresh),
+    get<Overview>(`/api/stats/overview?${new URLSearchParams({ ...(date ? { date } : {}), ...(subject ? { subject } : {}) })}`, 15_000, forceRefresh),
   daily: (days: number, subject?: string | null, forceRefresh = false) =>
-    get<DailyPoint[]>(`/api/daily?${new URLSearchParams({ days: String(days), ...(subject ? { subject } : {}) })}`, 15_000, forceRefresh),
+    get<DailyPoint[]>(`/api/stats/daily?${new URLSearchParams({ days: String(days), ...(subject ? { subject } : {}) })}`, 15_000, forceRefresh),
   rangeSummary: (from: string, to: string, subject?: string | null, forceRefresh = false) =>
-    get<RangeSummary>(`/api/range-summary?${new URLSearchParams({ from, to, ...(subject ? { subject } : {}) })}`, 15_000, forceRefresh),
-  ranking: (date: string, type: 'process' | 'subject', top = 12, subject?: string | null, forceRefresh = false) =>
-    get<BucketStat[]>(`/api/ranking?${new URLSearchParams({ date, type, top: String(top), ...(subject ? { subject } : {}) })}`, 15_000, forceRefresh),
-  distribution: (from?: string, to?: string, forceRefresh = false) =>
+    get<RangeSummary>(`/api/stats/range-summary?${new URLSearchParams({ from, to, ...(subject ? { subject } : {}) })}`, 15_000, forceRefresh),
+  ranking: (date: string, type: 'process' | 'subject' | 'title', top = 12, subject?: string | null, forceRefresh = false) =>
+    get<BucketStat[]>(`/api/stats/ranking?${new URLSearchParams({ date, type, top: String(top), ...(subject ? { subject } : {}) })}`, 15_000, forceRefresh),
+  distribution: (from?: string, to?: string, forceRefresh = false, subject?: string | null, mergeMode = 'process') =>
     get<DistributionResponse>(
-      `/api/distribution${from ? `?from=${from}&to=${to ?? from}` : ''}`,
+      `/api/stats/distribution?${new URLSearchParams({ ...(from ? { from, to: to ?? from } : {}), ...(subject ? { subject } : {}), mergeMode })}`,
       15_000,
       forceRefresh
     ),
-  subjectTree: (date: string) => get<SubjectNodeDto[]>(`/api/subject-tree?date=${date}`),
+  statsSummary: (date: string, kind: 'process' | 'subject') =>
+    get<StatisticsSummary>(`/api/stats/stats-summary?${new URLSearchParams({ date, kind })}`),
+  subjectTree: (date: string) => get<SubjectNodeDto[]>(`/api/stats/subject-tree?date=${date}`),
   settings: () => get<SettingsSnapshot>('/api/settings'),
   saveAppearance: (theme: string, accent: string) => send<void>('/api/settings/appearance', 'POST', { theme, accent }),
   saveIdleTimeout: (minutes: number) => send<void>('/api/settings/idle-timeout', 'POST', { minutes }),
@@ -264,7 +288,7 @@ export const api = {
     get<{ version: string }>('/api/search-version', 0, forceRefresh),
   search: (q: string, skip = 0, take = 50, forceRefresh = false, options?: { date?: string; allHistory?: boolean; mode?: string; subject?: string | null; subjectQuery?: string; rangeFrom?: string; rangeTo?: string }) =>
     get<SearchResult>(
-      `/api/search?${new URLSearchParams({ q, skip: String(skip), take: String(take), ...(options?.date ? { date: options.date } : {}), ...(options?.allHistory ? { allHistory: 'true' } : {}), ...(options?.mode ? { mode: options.mode } : {}), ...(options?.subject ? { subject: options.subject } : {}), ...(options?.subjectQuery ? { subjectQuery: options.subjectQuery } : {}), ...(options?.rangeFrom ? { rangeFrom: options.rangeFrom } : {}), ...(options?.rangeTo ? { rangeTo: options.rangeTo } : {}) })}`,
+      `/api/stats/search?${new URLSearchParams({ q, skip: String(skip), take: String(take), ...(options?.date ? { date: options.date } : {}), ...(options?.allHistory ? { allHistory: 'true' } : {}), ...(options?.mode ? { mode: options.mode } : {}), ...(options?.subject ? { subject: options.subject } : {}), ...(options?.subjectQuery ? { subjectQuery: options.subjectQuery } : {}), ...(options?.rangeFrom ? { rangeFrom: options.rangeFrom } : {}), ...(options?.rangeTo ? { rangeTo: options.rangeTo } : {}) })}`,
       15_000,
       forceRefresh
     ),
@@ -306,27 +330,3 @@ export const api = {
     send<TransferPreview | { importedCount: number; settingsChangedCount: number }>('/api/transfer/import', 'POST', { path, dataMode, conflictStrategy, settingsMode }),
   transferDownloadUrl: (path: string) => `/api/transfer/download?path=${encodeURIComponent(path)}`,
 };
-
-export async function searchAllSessions(
-  query: string,
-  options?: Parameters<typeof api.search>[4],
-  firstPage?: SearchResult,
-): Promise<SearchResult> {
-  const pageSize = 200;
-  const first = firstPage ?? await api.search(query, 0, pageSize, true, options);
-  const items = [...first.items];
-  let skip = first.items.length;
-
-  while (skip < first.totalCount) {
-    const requests = [];
-    for (let index = 0; index < 4 && skip < first.totalCount; index += 1) {
-      const take = Math.min(pageSize, first.totalCount - skip);
-      requests.push(api.search(query, skip, take, true, options));
-      skip += take;
-    }
-    const pages = await Promise.all(requests);
-    for (const page of pages) items.push(...page.items);
-  }
-
-  return { items, totalCount: first.totalCount };
-}

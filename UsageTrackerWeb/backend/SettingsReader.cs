@@ -12,10 +12,14 @@ public sealed class SettingsReader
 {
     private readonly string _settingsPath;
 
-    public SettingsReader(string dataDirectory)
+    private readonly object _sync = new();
+    private SettingsSnapshot? _cached;
+    private (long Time, long Length) _cachedStamp;
+
+    public SettingsReader(string dataDirectory, string? settingsPath = null)
     {
         // 配置存固定目录，不随数据目录迁移丢失（与 Native 侧一致）
-        _settingsPath = Path.Combine(
+        _settingsPath = settingsPath ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "时迹",
             "settings.json");
@@ -28,21 +32,33 @@ public sealed class SettingsReader
         AllowTrailingCommas = true,
     };
 
+    public string Version
+    {
+        get
+        {
+            var file = new FileInfo(_settingsPath);
+            return file.Exists ? $"{file.LastWriteTimeUtc.Ticks}:{file.Length}" : "missing";
+        }
+    }
+
     public SettingsSnapshot Load()
     {
-        if (!File.Exists(_settingsPath))
+        lock (_sync)
         {
-            return new SettingsSnapshot();
-        }
-
-        try
-        {
-            using var stream = File.OpenRead(_settingsPath);
-            return JsonSerializer.Deserialize<SettingsSnapshot>(stream, Options) ?? new SettingsSnapshot();
-        }
-        catch
-        {
-            return new SettingsSnapshot();
+            var file = new FileInfo(_settingsPath);
+            if (!file.Exists) return new SettingsSnapshot();
+            var stamp = (file.LastWriteTimeUtc.Ticks, file.Length);
+            if (_cached is not null && stamp == _cachedStamp) return _cached;
+            try
+            {
+                using var stream = new FileStream(_settingsPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                var snapshot = JsonSerializer.Deserialize<SettingsSnapshot>(stream, Options) ?? new SettingsSnapshot();
+                _cached = snapshot;
+                _cachedStamp = stamp;
+                return snapshot;
+            }
+            catch (IOException) { return _cached ?? new SettingsSnapshot(); }
+            catch (JsonException) { return _cached ?? new SettingsSnapshot(); }
         }
     }
 }

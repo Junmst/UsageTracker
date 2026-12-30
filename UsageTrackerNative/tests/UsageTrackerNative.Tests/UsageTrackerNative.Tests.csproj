@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net8.0-windows10.0.17763.0</TargetFramework>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <Nullable>enable</Nullable>
@@ -15,11 +15,29 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\src\UsageTrackerNative\RustPerformanceCore.cs" Link="Shared\RustPerformanceCore.cs" />
+    <Compile Include="..\..\src\UsageTrackerNative\UsageDatabasePerformance.cs" Link="Shared\UsageDatabasePerformance.cs" />
+    <Compile Include="..\..\..\UsageTrackerWeb\backend\ReadOnlyStore.cs" Link="Shared\ReadOnlyStore.cs" />
+    <Compile Include="..\..\..\UsageTrackerWeb\backend\ReadOnlyStore.Performance.cs" Link="Shared\ReadOnlyStore.Performance.cs" />
+    <Compile Include="..\..\..\UsageTrackerWeb\backend\ReadOnlyStore.Snapshot.cs" Link="Shared\ReadOnlyStore.Snapshot.cs" />
+    <Compile Include="..\..\..\UsageTrackerWeb\backend\Models.cs" Link="Shared\Models.cs" />
+    <Compile Include="..\..\..\UsageTrackerWeb\backend\SettingsReader.cs" Link="Shared\SettingsReader.cs" />
     <Compile Include="..\..\src\UsageTrackerNative\UsageTimeRange.cs" Link="Shared\UsageTimeRange.cs" />
     <Compile Include="..\..\src\UsageTrackerNative\ClassificationModels.cs" Link="Shared\ClassificationModels.cs" />
     <Compile Include="..\..\src\UsageTrackerNative\SearchExpressionMatcher.cs" Link="Shared\SearchExpressionMatcher.cs" />
     <Compile Include="..\..\src\UsageTrackerNative\ClassificationResolver.cs" Link="Shared\ClassificationResolver.cs" />
     <Compile Include="..\..\src\UsageTrackerNative\ForegroundVideoPlaybackDetector.cs" Link="Shared\ForegroundVideoPlaybackDetector.cs" />
     <Compile Include="..\..\src\UsageTrackerNative\CoreAudioInterfaceIds.cs" Link="Shared\CoreAudioInterfaceIds.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\UsageTrackerNative\UsageTrackerNative.csproj" Aliases="native" />
+  </ItemGroup>
+  <Import Project="..\..\..\UsageTrackerCore\build.targets" />
+  <ItemGroup>
+    <Reference Include="Microsoft.Data.Sqlite" HintPath="..\..\lib\Microsoft.Data.Sqlite.dll" />
+    <Reference Include="SQLitePCLRaw.core" HintPath="..\..\lib\SQLitePCLRaw.core.dll" />
+    <Reference Include="SQLitePCLRaw.batteries_v2" HintPath="..\..\lib\SQLitePCLRaw.batteries_v2.dll" />
+    <Reference Include="SQLitePCLRaw.provider.e_sqlite3" HintPath="..\..\lib\SQLitePCLRaw.provider.e_sqlite3.dll" />
+    <Content Include="..\..\lib\native\win-x64\e_sqlite3.dll" Link="e_sqlite3.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

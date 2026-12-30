@@ -15,9 +15,9 @@
     <Company>时迹</Company>
     <Authors>时迹</Authors>
     <Copyright>Copyright © 2026 时迹</Copyright>
-    <Version>4.2.16</Version>
-    <AssemblyVersion>4.2.16.0</AssemblyVersion>
-    <FileVersion>4.2.16.0</FileVersion>
+    <Version>4.2.18</Version>
+    <AssemblyVersion>4.2.18.0</AssemblyVersion>
+    <FileVersion>4.2.18.0</FileVersion>
     <PackageId>时迹</PackageId>
     <Optimize>true</Optimize>
     <DebugType>none</DebugType>
@@ -55,6 +55,8 @@
     </Reference>
   </ItemGroup>
 
+  <Import Project="..\..\..\UsageTrackerCore\build.targets" />
+
   <!-- 本地 DLL 引用（绕过 NuGet restore 损坏） -->
   <ItemGroup>
     <Reference Include="Microsoft.Data.Sqlite">
@@ -86,6 +88,7 @@
 
   <!-- This project is the Windows headless recording agent used by the Web launcher. -->
   <ItemGroup>
+    <InternalsVisibleTo Include="UsageTrackerNative.Tests" />
     <Compile Remove="App.xaml.cs" />
     <Compile Remove="MainWindow.xaml.cs" />
     <Compile Remove="CompactSessionWindow.xaml.cs" />

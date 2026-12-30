@@ -3,7 +3,7 @@ import LoadingTransition from '../components/LoadingTransition';
 import DatePickerPopover from '../components/DatePickerPopover';
 import DateRangePopover from '../components/DateRangePopover';
 import SubjectBadge from '../components/SubjectBadge';
-import { api, invalidateResponseCache, searchAllSessions } from '../lib/api';
+import { api, invalidateResponseCache } from '../lib/api';
 import type { SessionDto, SubjectDefinition } from '../lib/api';
 import { useDataChange } from '../lib/events';
 import { formatDurationShort, formatHoursMinutes, formatDateKey, getTimeDistributionDate } from '../lib/format';
@@ -28,6 +28,9 @@ export default function SessionsPage() {
   const [total, setTotal] = useState(0);
   const [totalDurationSeconds, setTotalDurationSeconds] = useState(0);
   const [totalDurationLoading, setTotalDurationLoading] = useState(true);
+  const [totalDurationError, setTotalDurationError] = useState('');
+  const [pageDurationSeconds, setPageDurationSeconds] = useState(0);
+  const [runningCount, setRunningCount] = useState(0);
   const [skip, setSkip] = useState(0);
   const [pageInput, setPageInput] = useState('1');
   const [loading, setLoading] = useState(true);
@@ -84,12 +87,16 @@ export default function SessionsPage() {
   useEffect(() => {
     let cancelled = false;
     let version = '';
+    let requestSequence = 0;
+    setTotalDurationLoading(true);
+    setTotalDurationError('');
     const load = async (options: { force?: boolean; silent?: boolean } = {}) => {
       const { force = false, silent = false } = options;
+      const sequence = ++requestSequence;
       try {
         const current = await api.searchVersion(true);
+        if (cancelled || sequence !== requestSequence) return;
         if (!force && current.version === version) return;
-        version = current.version;
         if (!silent && !hasLoadedSessionsRef.current) setLoading(true);
         const searchOptions = {
           date: selectedDate,
@@ -99,29 +106,27 @@ export default function SessionsPage() {
           rangeTo: sessionRange?.to,
         };
         const result = await api.search(titleQuery, skip, PAGE_SIZE, true, searchOptions);
-        if (cancelled) return;
+        if (cancelled || sequence !== requestSequence) return;
+        if (!Number.isFinite(result.totalDurationSeconds)) throw new Error('后端未返回有效的总时长，请确认前后端版本一致');
+        version = current.version;
         hasLoadedSessionsRef.current = true;
         setItems(result.items);
         setTotal(result.totalCount);
-        setTotalDurationLoading(true);
-        void searchAllSessions(titleQuery, searchOptions, skip === 0 ? result : undefined)
-          .then((allMatches) => {
-            if (cancelled) return;
-            setTotalDurationSeconds(allMatches.items.reduce((sum, item) => sum + (item.durationSeconds ?? 0), 0));
-          })
-          .catch(() => {
-            if (!cancelled) setTotalDurationSeconds(0);
-          })
-          .finally(() => {
-            if (!cancelled) setTotalDurationLoading(false);
-          });
+        setTotalDurationSeconds(result.totalDurationSeconds);
+        setPageDurationSeconds(result.pageDurationSeconds);
+        setRunningCount(result.runningCount);
+        setTotalDurationError('');
+        setTotalDurationLoading(false);
         const visible = new Set(result.items.map((item) => item.id));
         setSelectedIds((current) => new Set([...current].filter((id) => visible.has(id))));
         setSelectedId((currentId) => result.items.some((item) => item.id === currentId) ? currentId : null);
-      } catch {
-        // 保留当前列表，等待下一轮检测。
+      } catch (error) {
+        if (!cancelled && sequence === requestSequence) {
+          setTotalDurationError(error instanceof Error ? error.message : '读取统计失败');
+          setTotalDurationLoading(false);
+        }
       } finally {
-        if (!cancelled) {
+        if (!cancelled && sequence === requestSequence) {
           hasLoadedSessionsRef.current = true;
           setLoading(false);
         }
@@ -227,12 +232,6 @@ export default function SessionsPage() {
     setSkip((target - 1) * PAGE_SIZE);
   };
 
-  const runningCount = items.filter((item) => !item.endTime).length;
-  const visibleSeconds = items.reduce((sum, item) => {
-    const start = new Date(item.startTime);
-    const end = item.endTime ? new Date(item.endTime) : null;
-    return sum + (item.durationSeconds ?? (end ? (end.getTime() - start.getTime()) / 1000 : 0));
-  }, 0);
   const hasSelectedDetail = selectedId !== null && items.some((item) => item.id === selectedId);
 
   useEffect(() => {
@@ -322,15 +321,14 @@ export default function SessionsPage() {
     try {
       await api.bulkDeleteSessions(targets);
       const removed = new Set(targets.map((item) => item.id));
-      const removedDurationSeconds = targets.reduce((sum, item) => sum + (item.durationSeconds ?? 0), 0);
       // 两阶段：先让被删行淡出，再移除节点，剩余行由 FLIP 平滑上移
       setSelectedIds(new Set());
       setSelectedId(null);
       setExitingIds(removed);
       await new Promise((resolve) => window.setTimeout(resolve, 240));
       setItems((current) => current.filter((entry) => !removed.has(entry.id)));
-      setTotal((current) => Math.max(0, current - removed.size));
-      setTotalDurationSeconds((current) => Math.max(0, current - removedDurationSeconds));
+      invalidateResponseCache();
+      forceReloadRef.current();
       setExitingIds(new Set());
       setCanUndoAction(true);
       setActionMessage(`已删除 ${removed.size} 条记录，可撤销`);
@@ -598,8 +596,9 @@ export default function SessionsPage() {
         </div>
         <div className="insight-item">
           <span className="insight-label">全部时长</span>
-          <strong>{totalDurationLoading ? '统计中…' : formatHoursMinutes(totalDurationSeconds)}</strong>
-          <span className="insight-note">基于 {total.toLocaleString()} 条匹配记录</span>
+          <strong role="status">{totalDurationLoading ? '统计中…' : totalDurationError ? '统计失败' : formatHoursMinutes(totalDurationSeconds)}</strong>
+          <span className="insight-note" title={totalDurationError || undefined}>{totalDurationError || `基于 ${total.toLocaleString()} 条匹配记录`}</span>
+          {totalDurationError && <button type="button" className="toolbar-button" onClick={() => forceReloadRef.current()}>重试统计</button>}
         </div>
         <div className="insight-item">
           <span className="insight-label">当前页</span>
@@ -608,7 +607,7 @@ export default function SessionsPage() {
         </div>
         <div className="insight-item">
           <span className="insight-label">本页时长</span>
-          <strong>{formatHoursMinutes(visibleSeconds)}</strong>
+          <strong>{formatHoursMinutes(pageDurationSeconds)}</strong>
           <span className="insight-note">{runningCount > 0 ? `${runningCount} 条进行中` : '暂无进行中会话'}</span>
         </div>
       </div>

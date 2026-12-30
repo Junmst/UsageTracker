@@ -17,7 +17,9 @@ public sealed class UsageTrackerRepository
     private readonly string _settingsFilePath;
     private readonly string _backupDirectory;
     private readonly object _diskWriteLock = new();
+    private bool _databaseInitialized;
     private DateTime _lastBackupTime = DateTime.MinValue;
+    private readonly object _backupLock = new();
     private static readonly TimeSpan BackupInterval = TimeSpan.FromMinutes(60);
     // 备份保留上限：数据库备份总量 + 目录文件数双重限制（历史上无上限堆积到 5GB+）
     private const long MaxDatabaseBackupTotalBytes = 300L * 1024 * 1024;  // 保留最近约 6 份 (300MB)
@@ -43,6 +45,9 @@ public sealed class UsageTrackerRepository
 
     public void EnsureDatabase()
     {
+        lock (_diskWriteLock)
+        {
+        if (_databaseInitialized) return;
         Directory.CreateDirectory(_dataDirectory);
         using var connection = OpenDatabaseConnection();
         using var command = connection.CreateCommand();
@@ -76,8 +81,30 @@ public sealed class UsageTrackerRepository
         EnsureColumn(connection, "UsageSessions", "ParallelActivitiesJson", "TEXT NULL");
         EnsureColumn(connection, "ActiveSession", "ParallelActivitiesJson", "TEXT NULL");
         EnsureColumn(connection, "ActiveSession", "LastCapturedAt", "TEXT NULL");
+        using (var check = connection.CreateCommand())
+        {
+            check.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='UsageDataVersion'";
+            var needsBackup = Convert.ToInt64(check.ExecuteScalar()) == 0;
+            if (needsBackup)
+            {
+                var migrationBackups = Path.Combine(_dataDirectory, "migration-backups");
+                Directory.CreateDirectory(migrationBackups);
+                var backupPath = Path.Combine(migrationBackups, $"before-performance-schema-{DateTime.Now:yyyyMMdd-HHmmssfff}.db");
+                using var backup = new SqliteConnection($"Data Source={backupPath}");
+                backup.Open();
+                connection.BackupDatabase(backup);
+            }
+        }
+        UsageDatabasePerformance.EnsureSchema(connection);
+        using (var optimize = connection.CreateCommand())
+        {
+            optimize.CommandText = "PRAGMA optimize";
+            optimize.ExecuteNonQuery();
+        }
+        _databaseInitialized = true;
         // 启动时顺手清理超量备份，避免备份目录长期堆积
         PruneBackups();
+        }
     }
 
     private static void EnsureColumn(SqliteConnection connection, string tableName, string columnName, string definition)
@@ -360,7 +387,7 @@ public sealed class UsageTrackerRepository
         return sessions;
     }
 
-    public List<UsageSessionRecord> GetSessionsInRange(DateTime startInclusive, DateTime endExclusive)
+    public List<UsageSessionRecord> GetSessionsInRange(DateTime startInclusive, DateTime endExclusive, bool includeParallelActivities = true)
     {
         using var connection = OpenDatabaseConnection();
         using var command = connection.CreateCommand();
@@ -369,12 +396,14 @@ public sealed class UsageTrackerRepository
             FROM UsageSessions
             WHERE IsDeleted = 0
               AND StartTime < $end
-              AND COALESCE(EndTime, $now) > $start
+              AND (EndTime > $start OR (EndTime IS NULL AND $now > $start))
             ORDER BY StartTime DESC
             """;
         command.Parameters.AddWithValue("$start", startInclusive.ToString("O"));
         command.Parameters.AddWithValue("$end", endExclusive.ToString("O"));
         command.Parameters.AddWithValue("$now", DateTime.Now.ToString("O"));
+        if (!includeParallelActivities)
+            command.CommandText = command.CommandText.Replace("ParallelActivitiesJson", "NULL AS ParallelActivitiesJson", StringComparison.Ordinal);
         var sessions = new List<UsageSessionRecord>();
         using var reader = command.ExecuteReader();
         while (reader.Read())
@@ -553,6 +582,36 @@ public sealed class UsageTrackerRepository
             using var connection = OpenDatabaseConnection();
             using var transaction = connection.BeginTransaction();
 
+            using var upsert = connection.CreateCommand();
+            upsert.Transaction = transaction;
+            upsert.CommandText = """
+                INSERT INTO UsageSessions (Id,ProcessName,WindowTitle,StartTime,EndTime,ManualSubject,ParallelActivitiesJson,IsDeleted,DeletedAt)
+                VALUES ($id,$processName,$windowTitle,$startTime,$endTime,$manualSubject,$parallelActivitiesJson,0,NULL)
+                ON CONFLICT(Id) DO UPDATE SET ProcessName=excluded.ProcessName,WindowTitle=excluded.WindowTitle,
+                StartTime=excluded.StartTime,EndTime=excluded.EndTime,ManualSubject=excluded.ManualSubject,
+                ParallelActivitiesJson=excluded.ParallelActivitiesJson,IsDeleted=0,DeletedAt=NULL;
+                """;
+            foreach (var name in new[] { "$id", "$processName", "$windowTitle", "$startTime", "$endTime", "$manualSubject", "$parallelActivitiesJson" })
+                upsert.Parameters.Add(name, SqliteType.Text);
+            upsert.Prepare();
+            void WriteRecord(UsageSessionRecord record)
+            {
+                record.EnsureId();
+                upsert.Parameters["$id"].Value = record.Id;
+                upsert.Parameters["$processName"].Value = record.ProcessName;
+                upsert.Parameters["$windowTitle"].Value = record.WindowTitle;
+                upsert.Parameters["$startTime"].Value = record.StartTime.ToString("O");
+                upsert.Parameters["$endTime"].Value = record.EndTime is null ? DBNull.Value : record.EndTime.Value.ToString("O");
+                upsert.Parameters["$manualSubject"].Value = record.ManualSubject is null ? DBNull.Value : record.ManualSubject;
+                upsert.Parameters["$parallelActivitiesJson"].Value = SerializeParallelActivities(record.ParallelActivities) is { } json ? json : DBNull.Value;
+                upsert.ExecuteNonQuery();
+            }
+            using var delete = connection.CreateCommand();
+            delete.Transaction = transaction;
+            delete.CommandText = "UPDATE UsageSessions SET IsDeleted=1,DeletedAt=$at WHERE Id=$id";
+            delete.Parameters.AddWithValue("$at", DateTime.Now.ToString("O"));
+            delete.Parameters.Add("$id", SqliteType.Text);
+            delete.Prepare();
             if (request.FullSync && request.AllRecords is not null && request.AllRecords.Count > 0)
             {
                 using (var clearCmd = connection.CreateCommand())
@@ -564,19 +623,20 @@ public sealed class UsageTrackerRepository
 
                 foreach (var record in request.AllRecords)
                 {
-                    UpsertHistoryRecord(connection, transaction, record);
+                    WriteRecord(record);
                 }
             }
             else
             {
                 foreach (var record in request.DirtyRecords)
                 {
-                    UpsertHistoryRecord(connection, transaction, record);
+                    WriteRecord(record);
                 }
 
                 foreach (var deletedId in request.DeletedIds)
                 {
-                    SoftDeleteRecord(connection, transaction, deletedId);
+                    delete.Parameters["$id"].Value = deletedId;
+                    delete.ExecuteNonQuery();
                 }
             }
 
@@ -586,8 +646,9 @@ public sealed class UsageTrackerRepository
             }
 
             transaction.Commit();
-            BackupCurrentStorageFiles();
         }
+        // Snapshot maintenance must not hold the foreground writer's gate.
+        lock (_backupLock) BackupCurrentStorageFiles();
     }
 
     public void WriteStateToDisk(UsageTrackerState state)
@@ -685,7 +746,7 @@ public sealed class UsageTrackerRepository
             WHERE IsDeleted = 0
              
               AND StartTime < $end
-              AND COALESCE(EndTime, $now) > $start
+              AND (EndTime > $start OR (EndTime IS NULL AND $now > $start))
             """;
         command.Parameters.AddWithValue("$start", rangeStart.ToString("O"));
         command.Parameters.AddWithValue("$end", rangeEnd.ToString("O"));

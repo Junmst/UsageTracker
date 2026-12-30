@@ -3,10 +3,10 @@ import type { CSSProperties } from 'react';
 import { RankingChart, TrendChart } from '../components/Charts';
 import LoadingTransition from '../components/LoadingTransition';
 import SubjectFilterMenu from '../components/SubjectFilterMenu';
-import { api, searchAllSessions } from '../lib/api';
+import { api } from '../lib/api';
 import type { BucketStat, DailyPoint, Overview, RangeSummary, SubjectDefinition } from '../lib/api';
 import { useDataChange } from '../lib/events';
-import { formatDateKey, formatDurationShort, formatHoursMinutes, getDayEnd, getDayStart, parseDateKey } from '../lib/format';
+import { formatDateKey, formatDurationShort, formatHoursMinutes, parseDateKey } from '../lib/format';
 import type { ThemeController } from '../theme';
 
 interface Props {
@@ -118,7 +118,7 @@ export default function OverviewPage({ date, theme, overviewRange, onOverviewRan
     return () => {
       cancelled = true;
     };
-  }, [subjectFilter, overviewRange, autoReloadToken]);
+  }, [subjectFilter, overviewRange?.from, overviewRange?.to, autoReloadToken]);
 
   useEffect(() => {
     let cancelled = false;
@@ -152,8 +152,7 @@ export default function OverviewPage({ date, theme, overviewRange, onOverviewRan
       ])
         .then(([o, d, processRanking]) => {
           if (cancelled) return;
-          const todaySeconds = processRanking.reduce((total, process) => total + process.seconds, 0);
-          setOverview({ ...o, todaySeconds });
+          setOverview(o);
           setDaily(d);
           setTop(processRanking.slice(0, 10));
         })
@@ -173,23 +172,9 @@ export default function OverviewPage({ date, theme, overviewRange, onOverviewRan
 
   useEffect(() => {
     let cancelled = false;
-    void searchAllSessions('', { date, subject: subjectFilter })
-      .then(({ items }) => {
-        if (cancelled) return;
-        const rangeStart = getDayStart(parseDateKey(date)).getTime();
-        const rangeEnd = getDayEnd(parseDateKey(date)).getTime();
-        const now = Date.now();
-        const byTitle = new Map<string, BucketStat>();
-        for (const item of items) {
-          const key = item.windowTitle?.trim() || '未命名窗口';
-          const bucket = byTitle.get(key) ?? { key, seconds: 0, sessionCount: 0 };
-          const sessionStart = new Date(item.startTime).getTime();
-          const sessionEnd = item.endTime ? new Date(item.endTime).getTime() : now;
-          bucket.seconds += Math.max(0, Math.min(sessionEnd, rangeEnd) - Math.max(sessionStart, rangeStart)) / 1000;
-          bucket.sessionCount += 1;
-          byTitle.set(key, bucket);
-        }
-        setTopTitles([...byTitle.values()].sort((left, right) => right.seconds - left.seconds).slice(0, 10));
+    void api.ranking(date, 'title', 10, subjectFilter)
+      .then((items) => {
+        if (!cancelled) setTopTitles(items);
       })
       .catch(() => {
         if (!cancelled) setTopTitles([]);

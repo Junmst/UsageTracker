@@ -19,7 +19,9 @@
     <Product>时迹Web</Product>
     <Title>时迹Web</Title>
     <Description>时迹 只读网页看板（复用桌面版数据）</Description>
-    <Version>4.2.16</Version>
+    <Version>4.2.18</Version>
+    <AssemblyVersion>4.2.18.0</AssemblyVersion>
+    <FileVersion>4.2.18.0</FileVersion>
     <InvariantGlobalization>false</InvariantGlobalization>
     <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
     <!-- 本机托盘小服务（仅服务 127.0.0.1 的 WebView2），无需 Server GC 的多核堆：
@@ -82,8 +84,12 @@
     </Content>
   </ItemGroup>
 
+  <Import Project="..\..\UsageTrackerCore\build.targets" />
+
   <!-- 复用 Native 的统计与分类纯逻辑，保证 Web/Native 口径一致。 -->
   <ItemGroup>
+    <Compile Include="..\..\UsageTrackerNative\src\UsageTrackerNative\RustPerformanceCore.cs" Link="Shared\RustPerformanceCore.cs" />
+    <Compile Include="..\..\UsageTrackerNative\src\UsageTrackerNative\UsageDatabasePerformance.cs" Link="Shared\UsageDatabasePerformance.cs" />
     <Compile Include="..\..\UsageTrackerNative\src\UsageTrackerNative\UsageTimeRange.cs">
       <Link>Shared\UsageTimeRange.cs</Link>
     </Compile>
