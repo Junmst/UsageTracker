@@ -1015,6 +1015,60 @@ impl Engine {
         );
         Ok(output)
     }
+    fn range_summary_sql(
+        &mut self,
+        from: NaiveDate,
+        to: NaiveDate,
+        at: i64,
+    ) -> Result<Value, String> {
+        let start = day_start(from);
+        let end = day_start(to) + TICKS_DAY;
+        let start_text = format!("{}T04:00:00", from);
+        let end_text = format!("{}T04:00:00", to + Duration::days(1));
+        let mut statement = self
+            .connection
+            .prepare("SELECT Id,ProcessName,WindowTitle,StartTime,EndTime,ManualSubject FROM UsageSessions WHERE IsDeleted=0 AND StartTime < ?1 AND (EndTime > ?2 OR EndTime IS NULL)")
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map(params![end_text, start_text], decode_row)
+            .map_err(|error| error.to_string())?
+            .filter_map(Result::ok)
+            .filter(|row| row.start < end && row.end.unwrap_or(at) > start)
+            .map(|row| (Arc::new(row), Resolution::default()))
+            .collect::<Vec<_>>();
+        drop(statement);
+        let daily = daily_values(rows.iter().map(|(row, _)| row.as_ref()), start, end, at);
+        let seconds = rows
+            .iter()
+            .map(|(row, _)| overlap(row, start, end, at))
+            .sum::<i64>() as f64
+            / TICKS_SECOND as f64;
+        let process_count = rows
+            .iter()
+            .map(|(row, _)| row.process_name.to_uppercase())
+            .collect::<HashSet<_>>()
+            .len();
+        let session_count = rows.len();
+        let ranking = self
+            .ranking_records(rows, start, end, at, "process")?
+            .into_iter()
+            .take(10)
+            .collect::<Vec<_>>();
+        Ok(json!({
+            "from": from.to_string(),
+            "to": to.to_string(),
+            "seconds": seconds,
+            "trackedDays": daily.values().filter(|value| **value > 0).count(),
+            "sessionCount": session_count,
+            "processCount": process_count,
+            "daily": (0..=(to - from).num_days()).map(|index| {
+                let day = from + Duration::days(index);
+                json!({"date": day.to_string(), "seconds": daily.get(&day.to_string()).copied().unwrap_or(0) as f64 / TICKS_SECOND as f64})
+            }).collect::<Vec<_>>(),
+            "ranking": ranking,
+        }))
+    }
+
     pub fn handle(&mut self, path: &str, query: &HashMap<String, String>) -> Result<Value, String> {
         if path == "/health" {
             return Ok(
@@ -1252,6 +1306,14 @@ impl Engine {
                 if (to - from).num_days() > 3650 {
                     return Err("Range exceeds ten years".to_owned());
                 }
+                if query.get("q").is_none_or(|value| value.is_empty())
+                    && query
+                        .get("subjectQuery")
+                        .is_none_or(|value| value.is_empty())
+                    && query.get("subject").is_none_or(|value| value.is_empty())
+                {
+                    return self.range_summary_sql(from, to, at);
+                }
                 let start = day_start(from);
                 let end = day_start(to) + TICKS_DAY;
                 let selected = self.filtered(query, start, end, at);
@@ -1265,9 +1327,10 @@ impl Engine {
                     .iter()
                     .map(|(r, _)| r.process_name.to_uppercase())
                     .collect();
-                let ranking = self.ranking_values(query, start, end, at, "process")?;
+                let session_count = selected.len();
+                let ranking = self.ranking_records(selected, start, end, at, "process")?;
                 Ok(
-                    json!({"from":from.to_string(),"to":to.to_string(),"seconds":seconds,"trackedDays":daily.values().filter(|v|**v>0).count(),"sessionCount":selected.len(),"processCount":processes.len(),"daily":(0..=(to-from).num_days()).map(|i|{let d=from+Duration::days(i);json!({"date":d.to_string(),"seconds":daily.get(&d.to_string()).copied().unwrap_or(0)as f64/TICKS_SECOND as f64})}).collect::<Vec<_>>(),"ranking":ranking.into_iter().take(10).collect::<Vec<_>>()}),
+                    json!({"from":from.to_string(),"to":to.to_string(),"seconds":seconds,"trackedDays":daily.values().filter(|v|**v>0).count(),"sessionCount":session_count,"processCount":processes.len(),"daily":(0..=(to-from).num_days()).map(|i|{let d=from+Duration::days(i);json!({"date":d.to_string(),"seconds":daily.get(&d.to_string()).copied().unwrap_or(0)as f64/TICKS_SECOND as f64})}).collect::<Vec<_>>(),"ranking":ranking.into_iter().take(10).collect::<Vec<_>>()}),
                 )
             }
             "/distribution" => {

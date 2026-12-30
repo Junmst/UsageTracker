@@ -240,6 +240,7 @@ export default function OverviewPage({ date, theme, overviewRange, onOverviewRan
     }
     setRangeLoading(true);
     setRangeError('');
+    setRangeResult(null);
     try {
       const result = await api.rangeSummary(rangeFrom, rangeTo, subjectFilter);
       setRangeResult(result);

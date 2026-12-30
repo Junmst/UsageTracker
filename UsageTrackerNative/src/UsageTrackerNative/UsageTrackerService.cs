@@ -890,14 +890,15 @@ public sealed class UsageTrackerService : IDisposable
                 RemoveManualScopesForCurrentSubjects(removed);
             }
 
-            _subjectDefinitions.RemoveAll(x => requested.Contains(x.Name));
+            // Remove the requested major definitions and every nested definition from the active tree.
+            // Historical records remain as snapshots, but deleted names must not stay visible as active categories.
+            _subjectDefinitions.RemoveAll(x => removed.Contains(x.Name));
             foreach (var definition in _subjectDefinitions.ToList())
             {
                 definition.Parents.RemoveAll(parent => requested.Contains(parent.Name));
                 definition.Children.RemoveAll(requested.Contains);
                 foreach (var parent in definition.Parents) parent.Children.RemoveAll(requested.Contains);
             }
-            _subjectDefinitions.RemoveAll(definition => removed.Contains(definition.Name));
             foreach (var record in affectedRecords)
             {
                 if (behavior == SubjectDeleteBehavior.PreserveHistory) continue;

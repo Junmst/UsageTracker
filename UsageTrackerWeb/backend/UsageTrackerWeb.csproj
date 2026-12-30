@@ -19,9 +19,9 @@
     <Product>时迹Web</Product>
     <Title>时迹Web</Title>
     <Description>时迹 只读网页看板（复用桌面版数据）</Description>
-    <Version>4.2.18</Version>
-    <AssemblyVersion>4.2.18.0</AssemblyVersion>
-    <FileVersion>4.2.18.0</FileVersion>
+    <Version>4.2.19</Version>
+    <AssemblyVersion>4.2.19.0</AssemblyVersion>
+    <FileVersion>4.2.19.0</FileVersion>
     <InvariantGlobalization>false</InvariantGlobalization>
     <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
     <!-- 本机托盘小服务（仅服务 127.0.0.1 的 WebView2），无需 Server GC 的多核堆：

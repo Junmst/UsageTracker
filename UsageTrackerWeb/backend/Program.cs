@@ -571,7 +571,10 @@ app.MapPost("/api/subject-management/command", async (JsonElement body, Cancella
         return Results.Problem(response?.Error ?? "桌面版未响应", statusCode: 503);
     }
 
-    if (!string.Equals(command, "subject-delete-preview", StringComparison.OrdinalIgnoreCase)) InvalidateWebCaches();
+    if (!string.Equals(command, "subject-delete-preview", StringComparison.OrdinalIgnoreCase))
+    {
+        InvalidateWebCaches();
+    }
     return response.Data.HasValue ? Results.Json(response.Data.Value) : Results.NoContent();
 });
 
@@ -928,7 +931,7 @@ static async Task WarmWebCacheAsync(string baseUrl, WebPreferencesStore preferen
         var savedRange = preferences.Load().OverviewRange;
         if (savedRange is not null)
         {
-            urls.Add($"/api/range-summary?from={savedRange.From}&to={savedRange.To}");
+            urls.Add($"/api/stats/range-summary?from={savedRange.From}&to={savedRange.To}");
         }
         var defaultSubject = settingsReader.Load().SubjectDefinitions?.FirstOrDefault()?.Name;
         if (!string.IsNullOrWhiteSpace(defaultSubject))
